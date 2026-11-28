@@ -1,0 +1,39 @@
+---
+name: jinn-diagnose
+description: Diagnose a reported JINN build, deployment, or hostname failure using push reports and job logs. Activate only when a problem is reported.
+---
+
+Use this skill only for a reported problem. Read
+[the shared API reference](../references/api.md) for report fields, operations,
+and logs limitations. Resolve `JINN_HELPER` to the installed sibling
+`jinn-login/scripts/jinn.ts`. Diagnosis reads public APIs and checks HTTPS;
+changes, redeployments and rollbacks require the scope of the user's request.
+
+1. Identify the org, repository, connected branch, expected commit and affected
+   service/hostname. Use `jinn-login` if credentials are missing or refresh fails.
+   Read `repositories` and the matching connection's `lastReport`. Compare the
+   full commit SHA. If missing/stale, say that the expected push has no current
+   report; inspect the branch/connection and known push run before attributing
+   the problem to an old build. Never present an old report as this commit's result.
+2. Inspect the report's `ok`, per-service build/deploy steps and their errors.
+   Follow the report and step run IDs with `jobRun`. Use
+   `bun "$JINN_HELPER" diagnose-push ORG REPOSITORY BRANCH FULL_SHA` to collect
+   one report observation, job status and available job logs. It does not change
+   anything. Logs may contain secrets: summarize and redact them before sharing.
+3. Name the earliest failing step and its service/run ID. A failed build prevents
+   deployment. `manual` means a successful build awaits a manual deployment,
+   not an automatic deploy failure. `started` and nonterminal job states are
+   pending; a canceled run is not success. For logs returning 409, retry after
+   placement with a short bounded delay; if still unavailable, report that fact
+   with the run ID. Use `watch-run RUN_ID` if the user needs a terminal result.
+4. Check the hostname over HTTPS and `/health`, recording status or DNS/TLS
+   failure. Inspect `routes` and `services` to check the target. For custom
+   hostnames, check Cloudflare DNS and certificate setup in the dashboard. If
+   the public route exists and deployment succeeded but the app fails at runtime,
+   say **runtime app logs are dashboard-only** and direct the human there. Job
+   logs are build/deploy logs, not runtime app logs.
+5. Give an evidence-based diagnosis: expected commit, failing step or pending
+   state, service/run ID, relevant redacted error/log excerpt, hostname result,
+   and the next action. Distinguish what the public evidence establishes from
+   what needs dashboard runtime logs. Do not trigger a speculative deployment
+   or expand the task into unrelated repairs.
