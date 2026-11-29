@@ -12,9 +12,9 @@ func TestOperationsMatchGeneratedContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, operation := range Operations {
-		if name == "githubConnect" {
+		if name == "githubConnect" || name == "logout" {
 			continue
-		} // Browser-only link is not exported.
+		} // A browser-only link and logout are not public-reference operations.
 		t.Run(name, func(t *testing.T) {
 			heading := "## " + operation.Method + " " + operation.Path + "\n"
 			if !strings.Contains(string(reference), heading) {

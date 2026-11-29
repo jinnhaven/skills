@@ -60,12 +60,24 @@ func browser(link string) error {
 	return nil
 }
 
-func SignIn(baseURL string, options LoginOptions) error {
-	base, err := url.Parse(baseURL)
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.Contains(baseURL, "#") {
-		return safeError("Sign-in requires an HTTPS JINN origin (default https://a.jinn.sh).")
+// DefaultOrigin is the JINN origin used when login gets no origin argument.
+const DefaultOrigin = "https://a.jinn.sh"
+
+// parseOrigin accepts only a bare HTTPS origin, so tokens are never sent over
+// plain HTTP or to a path or query an attacker could have chosen.
+func parseOrigin(raw string) (string, error) {
+	base, err := url.Parse(raw)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.Contains(raw, "#") {
+		return "", safeError("Sign-in requires an HTTPS JINN origin (default " + DefaultOrigin + ").")
 	}
-	baseURL = base.Scheme + "://" + base.Host
+	return base.Scheme + "://" + base.Host, nil
+}
+
+func SignIn(baseURL string, options LoginOptions) error {
+	baseURL, err := parseOrigin(baseURL)
+	if err != nil {
+		return err
+	}
 	if options.Client == nil {
 		options.Client = HTTPClient()
 	}

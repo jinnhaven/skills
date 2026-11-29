@@ -55,6 +55,11 @@ fi
 export PATH="$HOME/.jinn/bin:$PATH"
 ```
 
+In a sandbox with restricted network access, allow `a.jinn.sh`, plus
+`github.com` and `objects.githubusercontent.com` (GitHub's release-asset host)
+to install `jinn`: in Claude Code on the web, use a custom network setting; in
+Codex cloud, use the agent internet-access allowlist.
+
 Keep `~/.jinn/bin` on `PATH` in future shells. Stop if a download or checksum
 verification fails. When `gh` is installed and
 authenticated, the step also verifies the GitHub build-provenance attestation;
@@ -86,8 +91,9 @@ from stdin. JSON bodies may contain app configuration but never put secrets on
 argv: use stdin for sensitive values. `api <METHOD> </api/path> [body-json | -]`
 is available for paths from this reference. A non-2xx response prints its body and
 exits nonzero. A 409 logs response is expected until placement: retry with a short
-bounded delay. Never use `request` or `api` for token exchange, refresh, or browser
-redirect operations; use `login` and browser links instead.
+bounded delay. Never use `request` or `api` for token exchange, refresh, device sign-in,
+logout, or browser redirect operations; use `login`, `logout` and browser links
+instead.
 
 ## Read-only workflow helpers
 
@@ -113,10 +119,39 @@ repeating a mutation; a lost response does not establish that a write failed.
 
 ## Authentication and organizations
 
-Run `jinn login [origin]` to sign in. Alternative origins must use HTTPS and
-contain no credentials, path, query or fragment. The helper opens `open` on macOS
-or `xdg-open` on Linux and always prints a fallback URL. Sign-in times out after
-five minutes; a timeout does not create credentials.
+Run `jinn login [origin]` to sign in through a browser on the same machine.
+Alternative origins must use HTTPS and contain no credentials, path, query or
+fragment. The helper opens `open` on macOS or `xdg-open` on Linux and always
+prints a fallback URL. Sign-in times out after five minutes; a timeout does not
+create credentials.
+
+Run `jinn login --device [origin]` when the human's browser is not on the
+machine running `jinn` (a cloud sandbox or SSH session). It accepts the same
+origins, then prints to stderr exactly one line,
+`Open <verification_uri_complete> and approve code <user_code> (expires in 10 minutes)`.
+Relay it as-is; the human approves the code in any browser signed in to JINN,
+including a phone, and should approve only a code they just requested. The
+helper polls `deviceToken` every `interval` seconds (five more after
+`slow_down`) until approval, `expires_in`, or a terminal error: `access_denied`
+(run it again if the human did not deny it), `expired_token` (run it again) or
+`invalid_grant` (unknown or already used code; run it again). Each exits 1 and
+writes no credentials. On approval it writes the same credentials file as
+browser sign-in and prints only the signed-in email to stdout; run
+`jinn request me` for organizations. The device code and tokens are never
+printed. `deviceAuthorize` and `deviceToken` take form bodies with
+`client_id=jinn-cli`; see the [API reference](api.md).
+
+Run `jinn logout` to sign out. It posts the saved refresh token to
+`POST /api/auth/v1/logout` (body `{refreshToken}`, no bearer token), which
+revokes that token's whole refresh family, then deletes
+`~/.jinn/credentials.json`. Without credentials it says so and exits 0. If the
+revoke request fails, the file is still deleted and the helper reports that the
+server revoke failed and exits 1.
+
+When a request cannot reach the origin (DNS, connection or TLS failure, not an
+HTTP status), every command prints
+`Can't reach <host>. If this runs in a sandbox with restricted network access, add <host> to its allowlist.`
+and exits 1.
 
 Credentials live in `~/.jinn/credentials.json`, with directory mode `0700` and
 file mode `0600`, replaced atomically. Never print, copy or commit them. The

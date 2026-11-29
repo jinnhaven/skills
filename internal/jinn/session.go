@@ -10,10 +10,12 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -147,20 +149,49 @@ func readTokens(response *http.Response) (string, string, error) {
 	return *value.AccessToken, *value.RefreshToken, nil
 }
 
-// HTTPClient refuses redirects so credentials cannot be forwarded elsewhere.
+// HTTPClient refuses redirects so credentials cannot be forwarded elsewhere,
+// and reports requests that never reach the origin as unreachableError.
 func HTTPClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	return &http.Client{Timeout: 30 * time.Second, Transport: reachTransport{http.DefaultTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+}
+
+// unreachableError means a request failed before a connection to its host was
+// established: DNS, TCP connect, proxy CONNECT or TLS handshake.
+type unreachableError struct {
+	host  string
+	cause error
+}
+
+func (e unreachableError) Error() string {
+	return "Can't reach " + e.host + ". If this runs in a sandbox with restricted network access, add " + e.host + " to its allowlist."
+}
+func (e unreachableError) Unwrap() error { return e.cause }
+
+// reachTransport classifies by phase rather than by error type: GotConn fires
+// only once DNS, dialing, any proxy CONNECT and the TLS handshake succeeded, so
+// an error without it is a connect failure, while a dropped response is not.
+type reachTransport struct{ base http.RoundTripper }
+
+func (t reachTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	var connected atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+	response, err := t.base.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+	if err != nil && !connected.Load() {
+		return nil, unreachableError{r.URL.Hostname(), err}
+	}
+	return response, err
 }
 
 type Session struct {
 	Store   CredentialStore
 	Client  *http.Client
 	Now     func() time.Time
+	Sleep   func(time.Duration)
 	secrets []string
 }
 
 func NewSession(store CredentialStore) *Session {
-	return &Session{Store: store, Client: HTTPClient(), Now: time.Now}
+	return &Session{Store: store, Client: HTTPClient(), Now: time.Now, Sleep: time.Sleep}
 }
 func (s *Session) remember(c Credentials) {
 	s.secrets = append(s.secrets, c.AccessToken, c.RefreshToken)
@@ -182,6 +213,10 @@ func (s *Session) refresh(c Credentials) (Credentials, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	response, err := s.Client.Do(req)
+	var unreachable unreachableError
+	if errors.As(err, &unreachable) {
+		return Credentials{}, unreachable
+	}
 	if err != nil {
 		return Credentials{}, safeError("Could not refresh the JINN session. " + loginHelp)
 	}

@@ -22,6 +22,11 @@ amd64 and arm64 are supported. Optionally verify build provenance with
 `gh attestation verify` when `gh` is available. Stop on verification failure.
 No application runtime is required.
 
+In a sandbox with restricted network access, allow `a.jinn.sh`, plus
+`github.com` and `objects.githubusercontent.com` (GitHub's release-asset host)
+to install `jinn`: in Claude Code on the web, use a custom network setting; in
+Codex cloud, use the agent internet-access allowlist.
+
 ## Install the skills
 
 Keep the four directories and `references/` together. For example, clone this
@@ -52,7 +57,10 @@ independent of the installed skills and source tree. Each skill links to
 [public API reference](references/api.md) for endpoint contracts. Sign-in stores
 a private session in `~/.jinn/credentials.json`; never commit or share it. The helper handles refresh
 and prints organizations after login. Browser sign-in needs access to the
-helper's loopback listener; remote agents may require port forwarding.
+helper's loopback listener. When the browser is on another machine (a cloud
+sandbox or SSH session), `jinn login --device` prints a URL and code to approve
+in any signed-in browser instead. `jinn logout` revokes the session and deletes
+the credentials file.
 
 Preparation checks a root Dockerfile, `$PORT` and `/health`, connects GitHub,
 and selects a service and route. Normal shipping follows the pushed commit's

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const usage = "usage: jinn login [origin] | request <operation> [parameters-json] [body-json | -] | api <METHOD> </api/path> [body-json | -] | watch-write <id> | watch-run <runId> | inspect-preparation <orgId> | inspect-push|diagnose-push <orgId> <repository> <branch> <commit>"
+const usage = "usage: jinn login [--device] [origin] | logout | request <operation> [parameters-json] [body-json | -] | api <METHOD> </api/path> [body-json | -] | watch-write <id> | watch-run <runId> | inspect-preparation <orgId> | inspect-push|diagnose-push <orgId> <repository> <branch> <commit>"
 
 // Execute is the command entry point. Only deliberately safe errors may reach
 // stderr; HTTP errors, filesystem paths and token endpoint bodies stay private.
@@ -19,12 +19,20 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "JINN request failed; check connectivity and sign in with jinn-login if needed.")
 		return 1
 	}
-	session := NewSession(store)
+	return run(NewSession(store), args, stdin, stdout, stderr)
+}
+
+// run executes a command and reports its error as a safe, redacted message.
+func run(session *Session, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	store := session.Store
 	code, err := execute(session, args, stdin, stdout, stderr)
 	if err != nil {
 		message := "JINN request failed; check connectivity and sign in with jinn-login if needed."
 		var known safeError
-		if errors.As(err, &known) {
+		var unreachable unreachableError
+		if errors.As(err, &unreachable) {
+			message = unreachable.Error()
+		} else if errors.As(err, &known) {
 			message = string(known)
 		}
 		if c, loadErr := store.Load(); loadErr == nil {
@@ -72,12 +80,28 @@ func execute(session *Session, args []string, stdin io.Reader, stdout, stderr io
 		return 1, safeError(usage)
 	}
 	command, args := args[0], args[1:]
+	if command == "logout" && len(args) == 0 {
+		return 0, Logout(session, stdout)
+	}
 	if command == "login" {
-		baseURL := "https://a.jinn.sh"
-		if len(args) > 0 {
-			baseURL = args[0]
+		baseURL, device := "", false
+		for _, arg := range args {
+			if arg == "--device" && !device {
+				device = true
+			} else if baseURL == "" && !strings.HasPrefix(arg, "-") {
+				baseURL = arg
+			} else {
+				return 1, safeError(usage)
+			}
 		}
-		err := SignIn(baseURL, LoginOptions{Store: session.Store, Client: session.Client, Announce: func(message string) { fmt.Fprintln(stderr, message) }})
+		if baseURL == "" {
+			baseURL = DefaultOrigin
+		}
+		announce := func(message string) { fmt.Fprintln(stderr, message) }
+		if device {
+			return 0, deviceLogin(session, baseURL, DeviceOptions{Store: session.Store, Client: session.Client, Announce: announce, Sleep: session.Sleep, Now: session.Now}, stdout)
+		}
+		err := SignIn(baseURL, LoginOptions{Store: session.Store, Client: session.Client, Announce: announce})
 		if err != nil {
 			return 1, err
 		}
@@ -188,9 +212,9 @@ func execute(session *Session, args []string, stdin io.Reader, stdout, stderr io
 		return 1, err
 	}
 	pathname := strings.TrimSuffix(decodedPath, "/")
-	for _, name := range []string{"authorize", "token", "refresh", "githubConnect"} {
+	for _, name := range []string{"authorize", "token", "refresh", "deviceAuthorize", "deviceToken", "logout", "githubConnect"} {
 		if Operations[name].Path == pathname {
-			return 1, safeError("Use the jinn-login skill for sign-in or the browser for GitHub authorization.")
+			return 1, safeError("Use the jinn-login skill (jinn login or jinn logout) for sign-in or the browser for GitHub authorization.")
 		}
 	}
 	if body != nil && *body == "-" {
@@ -206,6 +230,24 @@ func execute(session *Session, args []string, stdin io.Reader, stdout, stderr io
 		return 1, err
 	}
 	return 0, printResponse(session, response.Body, response.StatusCode, stdout)
+}
+
+// deviceLogin signs in with the device grant and prints only the email of the
+// signed-in identity; organizations are available from jinn request me.
+func deviceLogin(session *Session, baseURL string, options DeviceOptions, stdout io.Writer) error {
+	if err := DeviceSignIn(baseURL, options); err != nil {
+		return err
+	}
+	var identity struct {
+		Email string `json:"email"`
+	}
+	if err := readJSON(PublicClient(session), "me", nil, &identity); err != nil {
+		return err
+	}
+	if identity.Email == "" {
+		return safeError("Signed in, but JINN returned no email for the identity; run jinn request me.")
+	}
+	return printText(session, identity.Email, stdout)
 }
 
 // normalizeDotSegments removes "." and ".." segments (including their

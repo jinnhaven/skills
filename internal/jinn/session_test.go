@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -365,7 +366,16 @@ func TestRefreshFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("refresh succeeded")
 			}
-			contains(t, err.Error(), "jinn-login")
+			if scenario == "network failure" {
+				// A connect failure names the host instead of blaming the session.
+				var unreachable unreachableError
+				if !errors.As(err, &unreachable) {
+					t.Fatalf("got %v", err)
+				}
+				contains(t, err.Error(), "Can't reach 127.0.0.1.")
+			} else {
+				contains(t, err.Error(), "jinn-login")
+			}
 			if strings.Contains(err.Error(), "secret") {
 				t.Fatal("refresh body leaked")
 			}
