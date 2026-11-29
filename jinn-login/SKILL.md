@@ -3,13 +3,18 @@ name: jinn-login
 description: Sign in to JINN through the human's browser and show available organizations, or restore an expired JINN session.
 ---
 
-Sign in using the public browser flow. Read [the shared API reference](../references/api.md)
-for the authentication contract and helper usage. All four JINN skills must be
-installed together with that reference; see the bundle README if resources are missing.
+Sign in using the public browser flow. Read [helper usage](../references/usage.md)
+and [the API reference](../references/api.md) for the authentication contract.
+Install all four JINN skills together with `references/`; see the skills README
+if resources are missing.
 
-1. Resolve `JINN_HELPER` to the absolute path of `scripts/jinn.ts` beside this
-   installed skill. Use Bun; do not install the old `jinn` CLI or an MCP server.
-2. Run `bun "$JINN_HELPER" login`. Default origin is `https://a.jinn.sh`; pass an
+1. If `jinn` is not on `PATH`, follow the install step in
+   [helper usage](../references/usage.md#install-jinn): download this repository's
+   latest GitHub Release archive for the OS and architecture, verify its SHA-256
+   against that release's `checksums.txt`, and install to `~/.jinn/bin`. Add that
+   directory to `PATH`. Optionally verify provenance with `gh attestation verify`
+   when `gh` is available. Stop on verification failure.
+2. Run `jinn login`. Default origin is `https://a.jinn.sh`; pass an
    alternative HTTPS JINN origin only when the user requests it. The helper opens
    a browser and prints a fallback URL if no launcher is available.
 3. Have the human open that URL, sign in to JINN if needed, and approve the agent

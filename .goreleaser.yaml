@@ -1,0 +1,28 @@
+# Release binaries for the jinn helper. Built only by .github/workflows/release.yml
+# from a v* tag, so each binary comes from the tagged public source.
+version: 2
+project_name: jinn
+builds:
+  - id: jinn
+    main: ./cmd/jinn
+    binary: jinn
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+archives:
+  - formats: [tar.gz]
+    # Stable names so installs can use releases/latest/download/<name>.
+    name_template: "jinn_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+changelog:
+  disable: true
