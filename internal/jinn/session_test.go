@@ -545,6 +545,7 @@ func TestBrowserSignIn(t *testing.T) {
 		t.Fatal("listener still running")
 	}
 }
+
 // noRedirects reads the callback's own redirect instead of following it.
 var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
