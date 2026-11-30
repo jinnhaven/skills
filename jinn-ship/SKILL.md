@@ -40,7 +40,9 @@ repository connection is not ready.
    their `runId`s with `watch-run RUN_ID` or `jobRun`. `started` is pending, not
    success. A healthy deploy includes a fixed 5-minute monitoring window after
    routing is verified, so it usually takes 5 to 10 minutes; that wait is
-   normal. `watch-run` waits up to 15 minutes. If it still prints `pending`,
+   normal. `watch-run` waits up to 15 minutes and prints a progress line to
+   stderr about every 30 seconds (noting the monitoring window); the result
+   is the JSON on stdout. If it still prints `pending`,
    the run has not failed: run `watch-run` or `inspect-push` again, and you may
    check the hostname meanwhile, but report the deploy as pending until its
    run ends. Read job logs on failure; retry a logs 409 only while placement is
@@ -53,7 +55,9 @@ repository connection is not ready.
    deploy of a commit that already built successfully, with no new commit to
    push, call `deploy` with that commit; this works on an automatic service
    too. Follow the returned
-   run ID through success/failure/cancellation. A build failure or pending build
+   run ID with `watch-run RUN_ID` through success/failure/cancellation. Judge a
+   manual deploy by that run, not by `inspect-push`: the push report can still
+   show the earlier failed deploy until JINN updates it. A build failure or pending build
    is never eligible. For rollback, confirm the intended previously built SHA
    from the request and use the same manual path; a successful build is required.
 6. After successful deployment of the intended service(s), check the chosen
