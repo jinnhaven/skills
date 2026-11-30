@@ -11,7 +11,15 @@ The helper is a standalone binary; no JavaScript runtime is needed. If `jinn`
 is not on `PATH`, download the archive for this OS and architecture from
 [this repository's latest release](https://github.com/jinnhaven/skills/releases/latest),
 verify its SHA-256 against that release's `checksums.txt`, and install to
-`~/.jinn/bin`:
+`~/.jinn/bin`. Each release publishes these steps as `install.sh`, so one
+command does it:
+
+```sh
+curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.sh | sh
+export PATH="$HOME/.jinn/bin:$PATH"
+```
+
+The same steps, readable, and skipped when `jinn` is already installed:
 
 ```sh
 if ! command -v jinn >/dev/null 2>&1; then
@@ -32,9 +40,9 @@ if ! command -v jinn >/dev/null 2>&1; then
     trap 'rm -rf "$download_dir"' EXIT HUP INT TERM
     cd "$download_dir" || exit 1
     release=https://github.com/jinnhaven/skills/releases/latest/download
-    curl --fail --location --proto '=https' --proto-redir '=https' \
+    curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
       "$release/$asset" --output "$asset" || exit 1
-    curl --fail --location --proto '=https' --proto-redir '=https' \
+    curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
       "$release/checksums.txt" --output checksums.txt || exit 1
     awk -v asset="$asset" '$2 == asset { print; count++ } END { if (count != 1) exit 1 }' \
       checksums.txt > selected-checksum.txt || exit 1
@@ -101,9 +109,13 @@ The same executable also provides:
 
 - `inspect-preparation <orgId>`: identity, connections, services and routes for
   an organization present in the identity response. It does not create resources.
-- `watch-write <id>` and `watch-run <runId>`: poll every 3 seconds, at most 100
-  observations, printing the terminal outcome or `pending` with the ID. Pending,
-  failed and canceled outcomes exit nonzero; do not mistake them for success.
+- `watch-write <id>` and `watch-run <runId>`: poll every 3 seconds, printing the
+  terminal outcome or `pending` with the ID. `watch-write` gives up after 100
+  observations (5 minutes); `watch-run` after 300 (15 minutes), because a
+  healthy deploy includes a fixed 5-minute monitoring window after routing is
+  verified and usually takes 5 to 10 minutes. Pending, failed and canceled
+  outcomes exit nonzero; do not mistake them for success. On `pending`, run the
+  same command again; it does not mean the run failed.
 - `inspect-push <orgId> <repository> <branch> <full-sha>`: one exact-commit
   report observation and the statuses of its push/build/deploy jobs. States are
   `awaiting-report`, `pending`, `failed`, `manual-ready` and `success`. Pending
@@ -122,8 +134,14 @@ repeating a mutation; a lost response does not establish that a write failed.
 Run `jinn login [origin]` to sign in through a browser on the same machine.
 Alternative origins must use HTTPS and contain no credentials, path, query or
 fragment. The helper opens `open` on macOS or `xdg-open` on Linux and always
-prints a fallback URL. Sign-in times out after five minutes; a timeout does not
-create credentials.
+prints a fallback URL. JINN shows the human an Approve page, "A program on this
+computer wants to sign in to JINN as you", even when the browser is already
+signed in; nothing happens until they click Approve. After the callback, the
+helper exchanges the code and saves credentials (bounded to 15 seconds), then
+redirects the browser to `<origin>/cli/signed-in`, or
+`<origin>/cli/signed-in?error=exchange_failed|timeout|invalid_code` when that
+failed; the terminal reports the same outcome. Sign-in times out after five
+minutes; a timeout does not create credentials.
 
 Run `jinn login --device [origin]` when the human's browser is not on the
 machine running `jinn` (a cloud sandbox or SSH session). It accepts the same
@@ -176,38 +194,100 @@ this response; never assume the first organization is the intended one.
 
 ## GitHub and repository connection
 
-`githubConnect` is a **browser link**:
+`githubAccounts` lists the GitHub accounts the JINN GitHub App is installed
+on. `repositories` query: `orgId`; response:
+`{connected: [{repository, orgId, branch, lastReport}], available: [...]}`.
+Check both first: if the intended repository is already in `connected` or
+`available`, GitHub is connected and no browser step is needed.
+
+Only when it is missing, use `githubConnect`, a **browser link**:
 <https://a.jinn.sh/api/deploy/v1/integrations/github/connect>. Open it in the
 human's browser, rather than making a bearer API call. Have the human
-complete the JINN GitHub App authorization and grant the intended repository.
-`githubAccounts` lists available accounts. `repositories` query: `orgId`;
-response: `{connected: [{repository, orgId, branch, lastReport}], available: [...]}`.
+complete the JINN GitHub App authorization and grant the intended repository,
+then read `repositories` again.
 
 `connectRepository` body: `{orgId, repository, branch}`; response:
 `{repository, orgId, branch}`. Use the repository identifier returned by the
-integration (typically `owner/repo`). This is PUT, not POST. There is no public
+integration, `owner/repo`. This is PUT, not POST. There is no public
 GET for connections: read them and push reports through `repositories`.
+
+The same repository has two formats. `connectRepository` takes `owner/repo`;
+`createService` takes a GitHub URL, and `services` returns it only as
+`repoUri`. For `github.com/acme/web` on branch `main`:
+
+```sh
+printf '%s' '{"orgId":"ORG","repository":"acme/web","branch":"main"}' |
+  jinn request connectRepository '{}' -
+printf '%s' '{"orgId":"ORG","name":"web","repository":"https://github.com/acme/web","repoBranch":"main"}' |
+  jinn request createService '{}' -
+# services then lists it as {"name":"web","repoUri":"https://github.com/acme/web",...}
+```
 
 `lastReport`: `{commit, runId, finishedAt, ok, services: [{name, build: Step,
 deploy?: Step}]}`. `Step`: `{status: success|failed|manual|started, runId?, error?}`.
-`manual` means deployment is by hand; `started` means a deploy run exists but has
-no result yet. Match `commit` to the full pushed SHA, and the connection's branch
-to the intended branch. A different commit is stale, even if `ok` is true.
+A build ends `success` or `failed`. An automatic deploy also ends `success` or
+`failed`, with the run's error; `ok` is true when no build or automatic deploy
+failed. `manual` means the service deploys by hand and the build awaits
+`deploy`. `started` means a deploy run exists but had no result when the report
+was written (JINN waits up to 20 minutes); such a report can still say
+`started` and `ok: true` after the deploy finished or failed, so follow the
+deploy step's `runId` for the outcome, as `inspect-push` does. Match `commit` to
+the full pushed SHA, and the connection's branch to the intended branch. A
+different commit is stale, even if `ok` is true.
 
 ## Services, routes, and config writes
 
 `services` and `routes` query: `orgId`; responses: `{services: [...]}` and
 `{routes: [...]}`. Inspect existing resources before creating them.
 
-`createService` body: `{orgId, name, repository, repoBranch?, deploy?, ...}`.
-Here `repository` is a **GitHub URL**. Optional service configuration depends on
-the app; do not invent fields or a `deploy` representation. If manual mode or
-advanced configuration cannot be selected with known public fields, use the
-dashboard. `createRoute` body: `{orgId, hostname, serviceName}`. A hostname already
+`createService` needs only `{orgId, name, repository, repoBranch}`. Here
+`repository` is a **GitHub URL** (see the example above). A new app service
+gets 1 instance and the `micro` tier unless given. Use only fields in the
+[API reference](api.md)'s `DeployServiceBody`; these are the ones the skills use:
+
+- `name`: lowercase letters, digits and `-`, starting with a letter. Routes and
+  `deploy` refer to it as `serviceName`.
+- `repoBranch`: the branch to build, the same as the connection's `branch`
+  (default `main`).
+- `tier`: container size. `micro` is 0.5 vCPU and 256 MiB (the default),
+  `small` 1 vCPU and 512 MiB, `medium` 2 vCPU and 1 GiB. Start with `micro`;
+  pick a bigger one when the app needs more memory than that at runtime (for
+  example a JVM, a large Node or Python process, or in-memory caches), or when
+  it is killed for memory or too slow under expected load.
+- `instanceCount`: replicas, at least 1 (default 1).
+- `deploy`: `auto` (default) deploys each successful build of a push;
+  `manual` only builds, and a person deploys a built commit with `deploy`.
+- `repoBuildCwd`: the build directory, only when the Dockerfile is not at the
+  repository root.
+
+JINN sets `PORT` in the container and routes to it, so the app must listen on
+`0.0.0.0:$PORT`; `EXPOSE` in the Dockerfile doesn't matter.
+
+`createRoute` body: `{orgId, hostname, serviceName}`. A hostname already
 routed returns 409: list routes and reconcile ownership/target; do not blindly
 retry or replace it.
 
-Both create operations return `200 {ok: true, write: {id, status}}`.
+To fix a misconfigured service (wrong tier, branch, instance count or deploy
+mode), use `updateService` (operationId `update_service`, `PUT` on the same
+path) with `orgId`, `name` and only the fields to change; fields left out keep
+their values, and the next deploy uses the new settings:
+
+```sh
+printf '%s' '{"orgId":"ORG","name":"web","tier":"small"}' | jinn request updateService '{}' -
+```
+
+Deleting and recreating is a last resort: each step is a config write that
+takes minutes. Delete the routes to the service first with `deleteRoute`
+(query `orgId`, `hostname`), waiting on each write, then `deleteService`
+(query `orgId`, `serviceName`) and wait on its write; a service with a route
+still pointing to it returns 400:
+
+```sh
+jinn request deleteRoute '{"orgId":"ORG","hostname":"web-preview.jinn.sh"}'
+jinn request deleteService '{"orgId":"ORG","serviceName":"web"}'
+```
+
+Create, update and delete operations return `200 {ok: true, write: {id, status}}`.
 The helper accepts `id` as an alias for the generated contract's `writeId`
 parameter. Poll `configWrite` using either spelling: `{write: {id, status:
 queued|running|success|failed, errorMessage, ...}}`. Only the user who staged the
@@ -229,8 +309,10 @@ the dashboard and supply the app's required configuration there.
 Normal pushes use the repository's automatic build/deploy path; do not call
 `deploy` for an ordinary push. Manual deployment or rollback uses `deploy` body:
 `{orgId, serviceName, commitHash}`; response: `201 {run}`. A successful build of
-that exact commit must exist, or the request returns 400. Rollback still requires
-the user to choose the previously built commit and authorize that action.
+that exact commit must exist, or the request returns 400. The same call retries
+a failed deploy of an already built commit when there is no new commit to push,
+including on an `auto` service. Rollback still requires the user to choose the
+previously built commit and authorize that action.
 
 `jobRun` path parameter: `runId`; response: `{run: {runId, status:
 queued|dispatching|dispatched|running|success|failed|canceled, exitCode,
