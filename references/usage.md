@@ -19,6 +19,9 @@ curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.
 export PATH="$HOME/.jinn/bin:$PATH"
 ```
 
+Releases before `v0.3.0` do not carry `install.sh`; there the one-liner
+returns 404, so use the readable steps.
+
 The same steps, readable, and skipped when `jinn` is already installed:
 
 ```sh

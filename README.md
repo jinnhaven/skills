@@ -26,7 +26,8 @@ curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.
 export PATH="$HOME/.jinn/bin:$PATH"
 ```
 
-`install.sh` is published with each release. It downloads this repository's
+`install.sh` is published with each release from `v0.3.0` on (before that,
+use the readable steps in [`references/usage.md`](references/usage.md)). It downloads this repository's
 latest GitHub Release archive for your OS and architecture, verifies its
 SHA-256 against that release's `checksums.txt`, verifies build provenance with
 `gh attestation verify` when `gh` is signed in, and installs to `~/.jinn/bin`.
