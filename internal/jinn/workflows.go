@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -45,7 +47,16 @@ type PollOptions struct {
 	Attempts int
 	Interval time.Duration
 	Sleep    func(time.Duration)
+	// Progress, when set, receives the latest nonterminal status and the time
+	// elapsed since polling started, about every ProgressEvery (default 30s).
+	Progress      func(status string, elapsed time.Duration)
+	ProgressEvery time.Duration
+	Now           func() time.Time
 }
+
+// ProgressInterval is how often watch-write and watch-run report progress.
+const ProgressInterval = 30 * time.Second
+
 type PollOutcome struct {
 	State string         `json:"state"`
 	Value map[string]any `json:"value"`
@@ -64,6 +75,14 @@ func poll(client Client, name, key, id, wrapper string, allowed []string, option
 	if options.Sleep == nil {
 		options.Sleep = time.Sleep
 	}
+	if options.Now == nil {
+		options.Now = time.Now
+	}
+	if options.ProgressEvery == 0 {
+		options.ProgressEvery = ProgressInterval
+	}
+	started := options.Now()
+	reported := started
 	for attempt := 0; ; attempt++ {
 		var response map[string]map[string]any
 		if err := readJSON(client, name, map[string]string{key: id}, &response); err != nil {
@@ -85,6 +104,10 @@ func poll(client Client, name, key, id, wrapper string, allowed []string, option
 		}
 		if attempt+1 >= options.Attempts {
 			return PollOutcome{"pending", value}, nil
+		}
+		if now := options.Now(); options.Progress != nil && now.Sub(reported) >= options.ProgressEvery {
+			reported = now
+			options.Progress(status, now.Sub(started))
 		}
 		options.Sleep(options.Interval)
 	}
@@ -123,6 +146,11 @@ func Preparation(client Client, orgID string) (map[string]any, error) {
 		return nil, safeError("The selected organization is not in the signed-in identity.")
 	}
 	result := map[string]any{"identity": identity}
+	var accounts any
+	if err := readJSON(client, "githubAccounts", nil, &accounts); err != nil {
+		return nil, err
+	}
+	result["githubAccounts"] = accounts
 	for _, name := range []string{"repositories", "services", "routes"} {
 		var value any
 		if err := readJSON(client, name, map[string]string{"orgId": orgID}, &value); err != nil {
@@ -284,6 +312,12 @@ type Log struct {
 	Status  int     `json:"status"`
 	Text    *string `json:"text,omitempty"`
 	Pending bool    `json:"pending,omitempty"`
+	// Failing marks the run of a failing step; such runs come first.
+	Failing bool `json:"failing,omitempty"`
+	// FilteredLines counts docker push progress lines dropped from Text and
+	// OmittedLines the earlier lines cut to keep the last LogTailLines.
+	FilteredLines int `json:"filteredLines,omitempty"`
+	OmittedLines  int `json:"omittedLines,omitempty"`
 }
 type Diagnosis struct {
 	Observation
@@ -291,18 +325,87 @@ type Diagnosis struct {
 	RuntimeLogs string `json:"runtimeLogs"`
 }
 
-func DiagnosePush(client Client, orgID, repository, branch, commit string) (Diagnosis, error) {
+// DiagnoseOptions selects diagnose-push logs. Full keeps every line of each
+// log; RunID fetches only that run's log.
+type DiagnoseOptions struct {
+	Full  bool
+	RunID string
+}
+
+// LogTailLines is how many trailing lines of each log diagnose-push keeps by
+// default.
+const LogTailLines = 80
+
+// dockerPushProgress matches the per-layer status lines of docker push, which
+// fill healthy build logs with hundreds of lines.
+var dockerPushProgress = regexp.MustCompile(`(?:^|\s)[0-9a-f]{12,64}: (?:Waiting|Preparing|Pushed|Layer already exists)\s*$`)
+
+// shortenLog drops docker push progress lines and keeps the last LogTailLines.
+func shortenLog(text string) (string, int, int) {
+	trailing := strings.HasSuffix(text, "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if text == "" {
+		lines = nil
+	}
+	kept := lines[:0:0]
+	for _, line := range lines {
+		if !dockerPushProgress.MatchString(strings.TrimRight(line, "\r")) {
+			kept = append(kept, line)
+		}
+	}
+	filtered := len(lines) - len(kept)
+	omitted := max(len(kept)-LogTailLines, 0)
+	kept = kept[omitted:]
+	result := strings.Join(kept, "\n")
+	if trailing && len(kept) > 0 {
+		result += "\n"
+	}
+	return result, filtered, omitted
+}
+
+// failingRuns returns the run IDs of failing steps: failed services' steps,
+// then a failed or canceled push run.
+func failingRuns(observation Observation) map[string]bool {
+	failing := map[string]bool{}
+	for _, service := range observation.Services {
+		if service.State == "failed" && service.RunID != "" {
+			failing[service.RunID] = true
+		}
+	}
+	for _, run := range observation.Runs {
+		if run.Status == "failed" || run.Status == "canceled" {
+			failing[run.RunID] = true
+		}
+	}
+	return failing
+}
+
+func DiagnosePush(client Client, orgID, repository, branch, commit string, options DiagnoseOptions) (Diagnosis, error) {
 	observation, err := InspectPush(client, orgID, repository, branch, commit)
 	result := Diagnosis{Observation: observation, Logs: []Log{}, RuntimeLogs: "Runtime app logs are dashboard-only."}
 	if err != nil {
 		return result, err
 	}
-	for _, run := range observation.Runs {
-		response, err := client("jobLogs", map[string]string{"runId": run.RunID})
+	failing := failingRuns(observation)
+	ids := []string{}
+	if options.RunID != "" {
+		ids = append(ids, options.RunID)
+	} else {
+		// The failing step's run first, then the rest in report order.
+		for _, first := range []bool{true, false} {
+			for _, run := range observation.Runs {
+				if failing[run.RunID] == first {
+					ids = append(ids, run.RunID)
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		response, err := client("jobLogs", map[string]string{"runId": id})
 		if err != nil {
 			return result, err
 		}
-		log := Log{RunID: run.RunID, Status: response.StatusCode}
+		log := Log{RunID: id, Status: response.StatusCode, Failing: failing[id]}
 		if response.StatusCode == 409 {
 			log.Pending = true
 		} else if response.StatusCode >= 200 && response.StatusCode < 300 {
@@ -312,6 +415,9 @@ func DiagnosePush(client Client, orgID, repository, branch, commit string) (Diag
 				return result, err
 			}
 			text := string(data)
+			if !options.Full {
+				text, log.FilteredLines, log.OmittedLines = shortenLog(text)
+			}
 			log.Text = &text
 		}
 		response.Body.Close()

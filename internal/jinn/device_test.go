@@ -200,7 +200,7 @@ func TestCLIDeviceLogin(t *testing.T) {
 	for _, args := range [][]string{{"login", "--device", "--device"}, {"login", "--devices"}, {"login", "a", "b"}, {"logout", "extra"}} {
 		result := runInProcess(t, NewSession(testStore(t)), args...)
 		equal(t, result.code, 1)
-		contains(t, result.stderr, "usage: jinn login [--device] [origin] | logout |")
+		contains(t, result.stderr, "usage:\n  jinn login [--device] [origin]\n  jinn logout\n")
 	}
 }
 
