@@ -489,6 +489,12 @@ func TestBrowserSignIn(t *testing.T) {
 		jsonResponse(w, map[string]any{"accessToken": token, "refreshToken": "browser-fixture-refresh", "expiresIn": 1})
 	}))
 	defer server.Close()
+	type callback struct {
+		status       int
+		location     string
+		err, loadErr error
+	}
+	callbacks := make(chan callback, 1)
 	err := SignIn(server.URL, LoginOptions{Store: store, Client: server.Client(), Announce: func(message string) {
 		messagesMu.Lock()
 		defer messagesMu.Unlock()
@@ -517,17 +523,22 @@ func TestBrowserSignIn(t *testing.T) {
 		redirect.RawQuery = query.Encode()
 		response, err := noRedirects.Get(redirect.String())
 		if err != nil {
-			return err
+			callbacks <- callback{err: err}
+			return nil
 		}
 		defer response.Body.Close()
 		// The redirect is sent only after the credentials were written.
 		_, loadErr := store.Load()
-		must(t, loadErr)
-		equal(t, response.StatusCode, 302)
-		equal(t, response.Header.Get("Location"), server.URL+"/cli/signed-in")
+		callbacks <- callback{status: response.StatusCode, location: response.Header.Get("Location"), loadErr: loadErr}
 		return nil
 	}})
 	must(t, err)
+	// SignIn does not wait for the browser goroutine, so assert here.
+	result := <-callbacks
+	must(t, result.err)
+	must(t, result.loadErr)
+	equal(t, result.status, 302)
+	equal(t, result.location, server.URL+"/cli/signed-in")
 	saved, err := store.Load()
 	must(t, err)
 	equal(t, saved.ExpiresAt, fixtureNow.Add(10*time.Minute).Format("2006-01-02T15:04:05.000Z"))
