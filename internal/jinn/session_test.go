@@ -108,7 +108,7 @@ func TestPKCE(t *testing.T) {
 }
 func TestCallbackRules(t *testing.T) {
 	codes := []string{}
-	handler := CallbackHandler("expected", func(code string) { codes = append(codes, code) })
+	handler := CallbackHandler("expected", "https://a.jinn.sh/cli/signed-in", func(code string) string { codes = append(codes, code); return "" })
 	code := strings.Repeat("a", 64)
 	tests := []struct {
 		method, path string
@@ -120,7 +120,7 @@ func TestCallbackRules(t *testing.T) {
 		{"GET", "/callback?state=expected&code=bad", 400},
 		{"GET", "/callback?state=expected", 400},
 		{"POST", "/callback?state=expected&code=" + code, 404},
-		{"GET", "/callback?state=expected&code=" + code, 200},
+		{"GET", "/callback?state=expected&code=" + code, 302},
 		{"GET", "/callback?state=expected&code=" + code, 404},
 	}
 	for _, tt := range tests {
@@ -128,9 +128,57 @@ func TestCallbackRules(t *testing.T) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(tt.method, tt.path, nil))
 			equal(t, response.Code, tt.status)
+			if tt.status == 302 {
+				equal(t, response.Header().Get("Location"), "https://a.jinn.sh/cli/signed-in")
+			} else if response.Header().Get("Location") != "" {
+				t.Fatal("redirected a rejected callback")
+			}
 		})
 	}
 	equal(t, codes, []string{code})
+}
+
+// The browser learns only one of the fixed outcomes; anything else is reported
+// as exchange_failed so no server text can reach the address bar.
+func TestCallbackRedirectOutcomes(t *testing.T) {
+	code := strings.Repeat("c", 64)
+	for outcome, location := range map[string]string{
+		"":                    "https://a.jinn.sh/cli/signed-in",
+		SignInExchangeFailed:  "https://a.jinn.sh/cli/signed-in?error=exchange_failed",
+		SignInTimedOut:        "https://a.jinn.sh/cli/signed-in?error=timeout",
+		SignInInvalidCode:     "https://a.jinn.sh/cli/signed-in?error=invalid_code",
+		"server says " + code: "https://a.jinn.sh/cli/signed-in?error=exchange_failed",
+	} {
+		t.Run(outcome, func(t *testing.T) {
+			handler := CallbackHandler("s", "https://a.jinn.sh/cli/signed-in", func(string) string { return outcome })
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest("GET", "/callback?state=s&code="+code, nil))
+			equal(t, response.Code, 302)
+			equal(t, response.Header().Get("Location"), location)
+			if strings.Contains(response.Body.String(), code) {
+				t.Fatal("code in response body")
+			}
+		})
+	}
+}
+
+// A request for another path is answered while the exchange is still running.
+func TestCallbackAnswersStrayRequestsDuringExchange(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	handler := CallbackHandler("s", "https://a.jinn.sh/cli/signed-in", func(string) string { close(started); <-release; return "" })
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest("GET", "/callback?state=s&code="+strings.Repeat("d", 64), nil))
+		done <- response
+	}()
+	<-started
+	stray := httptest.NewRecorder()
+	handler.ServeHTTP(stray, httptest.NewRequest("GET", "/favicon.ico", nil))
+	equal(t, stray.Code, 404)
+	close(release)
+	equal(t, (<-done).Code, 302)
 }
 func TestCredentialPermissionsAndAtomicReplacement(t *testing.T) {
 	store := testStore(t)
@@ -467,12 +515,16 @@ func TestBrowserSignIn(t *testing.T) {
 		query.Set("state", authorize.Query().Get("state"))
 		query.Set("code", strings.Repeat("b", 64))
 		redirect.RawQuery = query.Encode()
-		response, err := http.Get(redirect.String())
+		response, err := noRedirects.Get(redirect.String())
 		if err != nil {
 			return err
 		}
 		defer response.Body.Close()
-		equal(t, response.StatusCode, 200)
+		// The redirect is sent only after the credentials were written.
+		_, loadErr := store.Load()
+		must(t, loadErr)
+		equal(t, response.StatusCode, 302)
+		equal(t, response.Header.Get("Location"), server.URL+"/cli/signed-in")
 		return nil
 	}})
 	must(t, err)
@@ -493,8 +545,109 @@ func TestBrowserSignIn(t *testing.T) {
 		t.Fatal("listener still running")
 	}
 }
+// noRedirects reads the callback's own redirect instead of following it.
+var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// signInWithToken runs browser sign-in against a token endpoint and returns
+// the callback's raw response and SignIn's error.
+func signInWithToken(t *testing.T, store CredentialStore, exchangeTimeout time.Duration, token http.HandlerFunc, returned func()) (int, string, string, error) {
+	t.Helper()
+	server := httptest.NewTLSServer(token)
+	defer server.Close()
+	type callback struct {
+		status         int
+		location, body string
+	}
+	responses := make(chan callback, 1)
+	err := SignIn(server.URL, LoginOptions{Store: store, Client: server.Client(), ExchangeTimeout: exchangeTimeout, OpenBrowser: func(link string) error {
+		authorize, err := url.Parse(link)
+		if err != nil {
+			return err
+		}
+		redirect, err := url.Parse(authorize.Query().Get("redirect_uri"))
+		if err != nil {
+			return err
+		}
+		redirect.RawQuery = url.Values{"state": {authorize.Query().Get("state")}, "code": {strings.Repeat("e", 64)}}.Encode()
+		response, err := noRedirects.Get(redirect.String())
+		if err != nil {
+			t.Error(err)
+			responses <- callback{}
+			return nil
+		}
+		defer response.Body.Close()
+		data, _ := io.ReadAll(response.Body)
+		responses <- callback{response.StatusCode, response.Header.Get("Location"), string(data)}
+		return nil
+	}})
+	returned()
+	// SignIn returns once the exchange is done; the browser side may lag.
+	result := <-responses
+	return result.status, result.location, result.body, err
+}
+
+func TestBrowserSignInFailureRedirects(t *testing.T) {
+	access := testJWT(fixtureNow.Add(10 * time.Minute))
+	for _, tt := range []struct {
+		name     string
+		bound    time.Duration
+		token    http.HandlerFunc
+		location string
+		message  string
+	}{
+		{"rejected code", 0, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":"private server detail"}`)
+		}, "/cli/signed-in?error=invalid_code", "Sign-in failed (HTTP 400)"},
+		{"server error", 0, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(500)
+			fmt.Fprint(w, `{"error":"private server detail"}`)
+		}, "/cli/signed-in?error=exchange_failed", "Sign-in failed (HTTP 500)"},
+		{"malformed tokens", 0, func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, map[string]any{"accessToken": "not-a-jwt", "refreshToken": "private-refresh"})
+		}, "/cli/signed-in?error=exchange_failed", ""},
+		{"hung exchange", 50 * time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
+			io.ReadAll(r.Body) // Lets the server notice the client giving up.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			jsonResponse(w, map[string]any{"accessToken": access, "refreshToken": "private-refresh"})
+		}, "/cli/signed-in?error=timeout", "Sign-in timed out while JINN exchanged the code"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := testStore(t)
+			started := time.Now()
+			status, location, body, err := signInWithToken(t, store, tt.bound, tt.token, func() {
+				if tt.bound != 0 && time.Since(started) > 3*time.Second {
+					t.Error("exchange was not bounded")
+				}
+			})
+			if err == nil {
+				t.Fatal("sign-in succeeded")
+			}
+			if tt.message != "" {
+				contains(t, err.Error(), tt.message)
+			}
+			equal(t, status, 302)
+			if !strings.HasSuffix(location, tt.location) {
+				t.Fatalf("location %q", location)
+			}
+			for _, secret := range []string{strings.Repeat("e", 64), "private", access} {
+				if strings.Contains(location, secret) || strings.Contains(body, secret) {
+					t.Fatalf("response leaks %q", secret)
+				}
+			}
+			if _, err := store.Load(); err == nil {
+				t.Fatal("credentials saved after a failed exchange")
+			}
+		})
+	}
+}
+
 func TestSignInTimeoutAndBrowserFallback(t *testing.T) {
 	equal(t, SignInTimeout, 5*time.Minute)
+	equal(t, ExchangeTimeout, 15*time.Second)
 	store := testStore(t)
 	redirect := make(chan string, 1)
 	announced := make(chan string, 2)
