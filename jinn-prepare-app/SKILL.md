@@ -36,7 +36,8 @@ contracts. Use the public `jinn` helper and browser for these operations.
    account/repository, then recheck `repositories`. Do not call that redirect
    with the API helper.
 5. Read the current resource inventory with `jinn inspect-preparation ORG_ID`
-   or the individual list operations. Inspect the current connection with `repositories`. Use `connectRepository`
+   (identity, `githubAccounts`, repositories, services and routes) or the
+   individual list operations. Inspect the current connection with `repositories`. Use `connectRepository`
    with the chosen org, repository identifier and branch if it needs connecting
    or updating; its `repository` is `owner/repo`. A connection change affects
    future pushes; keep it within the requested deployment scope. Verify the
@@ -51,9 +52,14 @@ contracts. Use the public `jinn` helper and browser for these operations.
    wants to deploy built commits by hand; the default `auto` deploys each push.
    Use only fields in the API reference's `DeployServiceBody`; helper usage
    explains the ones these skills use. Check an existing service's `repoUri`
-   and `repoBranch` rather than assuming a name match is sufficient. Retain the
+   and `repoBranch` rather than assuming a name match is sufficient; `repoUri`
+   may end in `.git`, so compare it without that suffix. Retain the
    returned write ID and run `jinn watch-write WRITE_ID`; proceed only after
    success. On failure, report its error instead of repeating the create request.
+   One exception: if the write failed with a `git apply … conflicts` error and
+   the resource is not in `services` afterwards, repeat the create once (another
+   config write collided with it); report a second failure. The same applies
+   to `createRoute` and `routes` in step 7.
 
    To fix a misconfigured service (wrong tier, branch, instance count or deploy
    mode), call `updateService` with `orgId`, `name` and only the fields to

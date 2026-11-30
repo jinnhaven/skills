@@ -11,7 +11,8 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w
+      # jinn --version prints this; builds without it print "dev".
+      - -s -w -X github.com/jinnhaven/skills/internal/jinn.Version={{ .Version }}
     goos: [linux, darwin]
     goarch: [amd64, arm64]
     mod_timestamp: "{{ .CommitTimestamp }}"

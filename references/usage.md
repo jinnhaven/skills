@@ -110,10 +110,16 @@ instead.
 
 The same executable also provides:
 
-- `inspect-preparation <orgId>`: identity, connections, services and routes for
-  an organization present in the identity response. It does not create resources.
+- `inspect-preparation <orgId>`: identity, `githubAccounts`, connections,
+  services and routes for an organization present in the identity response, as
+  `{identity, githubAccounts, repositories, services, routes}`. It does not
+  create resources.
 - `watch-write <id>` and `watch-run <runId>`: poll every 3 seconds, printing the
-  terminal outcome or `pending` with the ID. `watch-write` gives up after 100
+  terminal outcome or `pending` with the ID as JSON on stdout. About every 30
+  seconds they print a progress line to stderr, such as
+  `watch-run RUN_ID: running, 1m30s elapsed`; `watch-run` appends
+  `, monitoring window` once the run's log says the deploy is in its monitoring
+  window. Progress lines are informational; only stdout is the result. `watch-write` gives up after 100
   observations (5 minutes); `watch-run` after 300 (15 minutes), because a
   healthy deploy includes a fixed 5-minute monitoring window after routing is
   verified and usually takes 5 to 10 minutes. Pending, failed and canceled
@@ -123,8 +129,22 @@ The same executable also provides:
   report observation and the statuses of its push/build/deploy jobs. States are
   `awaiting-report`, `pending`, `failed`, `manual-ready` and `success`. Pending
   observations need another bounded poll; `success` still needs an HTTPS check.
-- `diagnose-push` with the same arguments: the observation plus available job
-  logs and placement-pending indicators. It never redeploys or rolls back.
+- `diagnose-push <orgId> <repository> <branch> <full-sha> [--full] [--run <runId>]`:
+  the `inspect-push` observation plus job logs. It never redeploys or rolls
+  back. Output:
+  `{state, expectedCommit, report, runs, services, logs: [Log], runtimeLogs}`,
+  where each `Log` is `{runId, status, text?, pending?, failing?,
+  filteredLines?, omittedLines?}`. `status` is the logs request's HTTP status;
+  `pending: true` (a 409) means the run is not placed yet and has no `text`.
+  Runs of failing steps come first, marked `failing: true`, then the others in
+  report order. By default each `text` is the log's last 80 lines after dropping
+  `docker push` progress lines (`<layer>: Waiting`, `Preparing`, `Pushed`,
+  `Layer already exists`); `filteredLines` counts the dropped progress lines
+  and `omittedLines` the earlier lines cut. `--full` returns every log
+  unshortened. `--run <runId>` fetches only that run's log, including a run
+  the report does not list, such as a manual `deploy` run.
+- `version` or `--version`: the release version of this `jinn` binary (`dev`
+  for a source build).
 
 These commands only read APIs. Mutations remain explicit `request` calls after
 selecting the intended resources. Inspect/diagnose commands exit nonzero on
@@ -136,8 +156,10 @@ repeating a mutation; a lost response does not establish that a write failed.
 
 Run `jinn login [origin]` to sign in through a browser on the same machine.
 Alternative origins must use HTTPS and contain no credentials, path, query or
-fragment. The helper opens `open` on macOS or `xdg-open` on Linux and always
-prints a fallback URL. JINN shows the human an Approve page, "A program on this
+fragment. The helper opens the browser itself (`open` on macOS, `xdg-open` on Linux) and
+always prints a fallback URL. Relay that URL only if the human says no tab
+opened: opening it as well starts a second sign-in whose tab ends on a dead
+`127.0.0.1` callback once the first one completes. JINN shows the human an Approve page, "A program on this
 computer wants to sign in to JINN as you", even when the browser is already
 signed in; nothing happens until they click Approve. After the callback, the
 helper exchanges the code and saves credentials (bounded to 15 seconds), then
@@ -199,7 +221,11 @@ this response; never assume the first organization is the intended one.
 
 `githubAccounts` lists the GitHub accounts the JINN GitHub App is installed
 on. `repositories` query: `orgId`; response:
-`{connected: [{repository, orgId, branch, lastReport}], available: [...]}`.
+`{connected: [{repository, orgId, branch, lastReport}], available:
+[{repository, account, defaultBranch, connectedElsewhere}]}`. `available`
+lists repositories the GitHub App can see that this organization has not
+connected; `connectedElsewhere: true` means the repository is already
+connected to JINN in another organization.
 Check both first: if the intended repository is already in `connected` or
 `available`, GitHub is connected and no browser step is needed.
 
@@ -225,6 +251,10 @@ printf '%s' '{"orgId":"ORG","name":"web","repository":"https://github.com/acme/w
   jinn request createService '{}' -
 # services then lists it as {"name":"web","repoUri":"https://github.com/acme/web",...}
 ```
+
+The API may return `repoUri` with a `.git` suffix
+(`https://github.com/acme/web.git`); strip a trailing `.git` from both sides
+before comparing it with the intended repository URL.
 
 `lastReport`: `{commit, runId, finishedAt, ok, services: [{name, build: Step,
 deploy?: Step}]}`. `Step`: `{status: success|failed|manual|started, runId?, error?}`.
@@ -296,6 +326,10 @@ parameter. Poll `configWrite` using either spelling: `{write: {id, status:
 queued|running|success|failed, errorMessage, ...}}`. Only the user who staged the
 write may read it. Wait for `success` before relying on the resource. On `failed`,
 report `errorMessage`; on access failure, have the staging user check it.
+One exception: when a create's write failed with a `git apply … conflicts`
+error (another config write changed the same files at the same time) and the
+resource is not in its list afterwards, repeat the create once; report a second
+failure instead of retrying again.
 Use bounded polling (for example every 3 seconds for 5 minutes), then report a
 pending write with its ID instead of recreating the resource.
 
@@ -315,7 +349,18 @@ Normal pushes use the repository's automatic build/deploy path; do not call
 that exact commit must exist, or the request returns 400. The same call retries
 a failed deploy of an already built commit when there is no new commit to push,
 including on an `auto` service. Rollback still requires the user to choose the
-previously built commit and authorize that action.
+previously built commit and authorize that action. Follow the returned run with
+`watch-run <runId>` (or `diagnose-push … --run <runId>` for its log). The push
+report is not updated by a manual `deploy` right away: until JINN updates it,
+`inspect-push` and `diagnose-push` can still show the earlier failed deploy, so
+judge the redeploy by its own run.
+
+A deploy that fails with `capacity_exhausted`, or an error such as
+`No capacity available for a "<tier>" slot`, means JINN had no room to place
+the service, not that the app is broken. Do not change the app, the tier or the
+instance count to work around it. Retry `deploy` for the built commit once,
+a few minutes later; if it fails the same way, report to the human that JINN
+has no capacity for the service right now, with the service, tier and run ID.
 
 `jobRun` path parameter: `runId`; response: `{run: {runId, status:
 queued|dispatching|dispatched|running|success|failed|canceled, exitCode,

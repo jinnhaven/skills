@@ -28,13 +28,26 @@ the scope of the user's request.
    Follow the report and step run IDs with `jobRun`. Use
    `jinn diagnose-push ORG REPOSITORY BRANCH FULL_SHA` to collect
    one report observation, job status and available job logs. It does not change
-   anything. Logs may contain secrets: summarize and redact them before sharing.
+   anything. Failing steps' logs come first, each shortened to its last 80
+   lines without `docker push` progress; add `--full` for whole logs or
+   `--run RUN_ID` for one run's log. Logs may contain secrets: summarize and
+   redact them before sharing.
 4. Name the earliest failing step and its service/run ID. A failed build prevents
    deployment. `manual` means a successful build awaits a manual deployment,
    not an automatic deploy failure. `started` and nonterminal job states are
    pending; a canceled run is not success. For logs returning 409, retry after
    placement with a short bounded delay; if still unavailable, report that fact
    with the run ID. Use `watch-run RUN_ID` if the user needs a terminal result.
+   After a manual `deploy` (a requested redeploy or retry), follow the run ID it
+   returns with `watch-run`: the push report can still show the earlier failed
+   deploy until JINN updates it, so don't read the redeploy's outcome from
+   `inspect-push` or `diagnose-push`.
+   A deploy failing with `capacity_exhausted` (or
+   `No capacity available for a "<tier>" slot`) is not the app's fault: JINN had
+   no room to place it. Don't change the app or the tier blindly. Retry
+   `deploy` for the built commit once, a few minutes later, and follow its run;
+   if it fails the same way, report to the human that JINN has no capacity for
+   the service right now, with the service, tier and run ID.
 5. Check the hostname over HTTPS and `/health`, recording status or DNS/TLS
    failure. Inspect `routes` and `services` to check the target. For custom
    hostnames, check Cloudflare DNS and certificate setup in the dashboard. If

@@ -18,8 +18,10 @@ func TestIdentityFixture(t *testing.T) {
 func TestPreparationConnectionAndConfigWrites(t *testing.T) {
 	connected := false
 	writes := map[string]int{}
+	accounts := map[string]any{"login": "fixture-user", "installations": []any{}}
 	f := fixtureAPI(t, map[string]fixtureHandler{
-		"me": fixtureValue(fixtureIdentity),
+		"me":             fixtureValue(fixtureIdentity),
+		"githubAccounts": fixtureValue(accounts),
 		"repositories": func(w http.ResponseWriter, r fixtureRequest) {
 			if connected {
 				jsonResponse(w, fixtureRepositories(nil))
@@ -54,9 +56,10 @@ func TestPreparationConnectionAndConfigWrites(t *testing.T) {
 	inventory, err := Preparation(f.client, fixtureOrg)
 	must(t, err)
 	equal(t, inventory["identity"], fixtureIdentity)
+	equal(t, inventory["githubAccounts"], accounts)
 	equal(t, inventory["services"], map[string]any{"services": []any{}})
 	for _, r := range f.requests {
-		if r.Name != "me" {
+		if r.Name != "me" && r.Name != "githubAccounts" {
 			equal(t, r.Parameters["orgId"], fixtureOrg)
 		}
 	}
@@ -217,7 +220,7 @@ func TestStaleWrongBranchAndMissingReports(t *testing.T) {
 				response.(map[string]any)["connected"].([]any)[0].(map[string]any)["branch"] = "other"
 			}
 			f := fixtureAPI(t, map[string]fixtureHandler{"repositories": fixtureValue(response)}, true)
-			outcome, err := DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit)
+			outcome, err := DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit, DiagnoseOptions{})
 			must(t, err)
 			equal(t, outcome.State, "awaiting-report")
 			equal(t, outcome.ExpectedCommit, fixtureCommit)
@@ -270,11 +273,12 @@ func TestDiagnosisCollectsLogsAndPlacement409(t *testing.T) {
 			}
 		},
 	}, true)
-	outcome, err := DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit)
+	outcome, err := DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit, DiagnoseOptions{})
 	must(t, err)
 	equal(t, outcome.State, "failed")
 	equal(t, outcome.Services, []ServiceOutcome{{Name: "web", State: "failed", Step: "deploy", RunID: "deploy-run", Error: stringPointer("container did not become healthy")}})
-	equal(t, outcome.Logs, []Log{{RunID: "push-run", Status: 409, Pending: true}, {RunID: "build-run", Status: 200, Text: stringPointer("fixture log for build-run")}, {RunID: "deploy-run", Status: 200, Text: stringPointer("fixture log for deploy-run")}})
+	// The failing deploy's log comes first, then the rest in report order.
+	equal(t, outcome.Logs, []Log{{RunID: "deploy-run", Status: 200, Failing: true, Text: stringPointer("fixture log for deploy-run")}, {RunID: "push-run", Status: 409, Pending: true}, {RunID: "build-run", Status: 200, Text: stringPointer("fixture log for build-run")}})
 	equal(t, outcome.RuntimeLogs, "Runtime app logs are dashboard-only.")
 	assertReadsOnly(t, f)
 }
@@ -291,7 +295,7 @@ func TestFlowsStopOnMissingCredentials(t *testing.T) {
 			case "ship":
 				_, err = InspectPush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit)
 			case "diagnose":
-				_, err = DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit)
+				_, err = DiagnosePush(f.client, fixtureOrg, fixtureRepo, fixtureBranch, fixtureCommit, DiagnoseOptions{})
 			}
 			if err == nil {
 				t.Fatal("flow succeeded without credentials")

@@ -25,9 +25,12 @@ if resources are missing.
    `jinn`: in Claude Code on the web, add them in a custom network setting; in
    Codex cloud, add them to the agent internet-access allowlist. If `jinn` prints
    `Can't reach <host>`, ask the user to allow that host.
-3. Browser login (`jinn login`) opens a browser and prints a fallback URL if no
-   launcher is available. Have the human open that URL and sign in to JINN if
-   needed. JINN then shows "A program on this computer wants to sign in to
+3. Browser login (`jinn login`) opens a browser tab itself and also prints a
+   fallback URL. Don't relay that URL up front: tell the human a sign-in tab
+   should have opened. Relay the fallback URL only if they say no tab opened;
+   opening it as well starts a second sign-in whose tab ends on a dead
+   `127.0.0.1` callback. The human signs in to JINN in that tab if needed.
+   JINN then shows "A program on this computer wants to sign in to
    JINN as you", even when the browser was already signed in; the human clicks
    **Approve**. Keep the helper running until the callback arrives. The browser
    then lands on a JINN "signed in" page (or an error page if the code exchange

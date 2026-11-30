@@ -80,8 +80,9 @@ If a destination already exists, inspect it instead of overwriting it. Other
 agents that load `SKILL.md` can use the same directories; register them using
 that agent's skill mechanism. To install by copying, copy **all four skill
 folders and `references/` into the same parent directory**. Copying one folder
-alone omits shared dependencies. Restart/reload your agent's skill discovery
-if needed (in Claude Code, start a new session). Updates can be pulled in the
+alone omits shared dependencies. A new agent session may be needed before the
+agent loads newly installed skills (in Claude Code, start a new session),
+though some agent apps pick them up live. Updates can be pulled in the
 skills clone without editing the customer's repository.
 
 Invoke the relevant skill in any customer repository, for example
