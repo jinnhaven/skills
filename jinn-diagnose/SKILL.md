@@ -14,7 +14,9 @@ the scope of the user's request.
    latest GitHub Release archive for the OS and architecture, verify its SHA-256
    against that release's `checksums.txt`, and install to `~/.jinn/bin`. Add that
    directory to `PATH`. Optionally verify provenance with `gh attestation verify`
-   when `gh` is available. Stop on verification failure.
+   when `gh` is available. Stop on verification failure. The release's
+   `install.sh` does exactly this:
+   `curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.sh | sh`.
 
 2. Identify the org, repository, connected branch, expected commit and affected
    service/hostname. Use `jinn-login` if credentials are missing or refresh fails.
