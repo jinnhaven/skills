@@ -11,6 +11,12 @@ func TestOperationsMatchGeneratedContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Operations the skills name must stay in the table, and so in the contract.
+	for _, name := range []string{"createService", "updateService", "deleteService", "createRoute", "deleteRoute", "configWrite", "deploy"} {
+		if _, ok := Operations[name]; !ok {
+			t.Errorf("missing named operation %s", name)
+		}
+	}
 	for name, operation := range Operations {
 		if name == "githubConnect" || name == "logout" {
 			continue
@@ -35,6 +41,9 @@ func TestResolve(t *testing.T) {
 		{"configWrite", map[string]string{"id": "write"}, "GET", "/api/deploy/v1/config-writes/write", ""},
 		{"configWrite", map[string]string{"id": "legacy", "writeId": "write"}, "GET", "/api/deploy/v1/config-writes/write", ""},
 		{"configWrite", map[string]string{"writeId": "write"}, "GET", "/api/deploy/v1/config-writes/write", ""},
+		{"updateService", nil, "PUT", "/api/deploy/v1/service", ""},
+		{"deleteService", map[string]string{"orgId": "org", "serviceName": "web"}, "DELETE", "/api/deploy/v1/service?orgId=org&serviceName=web", ""},
+		{"deleteRoute", map[string]string{"orgId": "org", "hostname": "web-preview.jinn.sh"}, "DELETE", "/api/deploy/v1/route?hostname=web-preview.jinn.sh&orgId=org", ""},
 		{"jobRun", nil, "", "", "Missing parameter: runId"},
 		{"unknown", nil, "", "", "Unknown operation: unknown"},
 	}

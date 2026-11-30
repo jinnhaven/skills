@@ -24,5 +24,12 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # List install.sh in checksums.txt next to the archives.
+  extra_files:
+    - glob: ./install.sh
+release:
+  # Publish install.sh so releases/latest/download/install.sh works.
+  extra_files:
+    - glob: ./install.sh
 changelog:
   disable: true

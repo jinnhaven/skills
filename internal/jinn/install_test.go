@@ -13,22 +13,36 @@ import (
 	"testing"
 )
 
-// Exercise the documented installer with local release fixtures. In particular,
-// verification failures must exit before extraction or installation.
+// Exercise the documented installer and the published install.sh with local
+// release fixtures. In particular, verification failures must exit before
+// extraction or installation.
 func TestDocumentedInstaller(t *testing.T) {
 	usage, err := os.ReadFile("../../references/usage.md")
 	must(t, err)
-	sections := strings.SplitN(string(usage), "```sh\n", 2)
+	sections := strings.SplitN(string(usage), "```sh\nif ! command -v jinn", 2)
 	if len(sections) != 2 {
 		t.Fatal("missing install example")
 	}
-	script := strings.SplitN(sections[1], "```", 2)[0]
+	testInstaller(t, []string{"-c", "if ! command -v jinn" + strings.SplitN(sections[1], "```", 2)[0]})
+}
+func TestInstallScript(t *testing.T) {
+	path, err := filepath.Abs("../../install.sh")
+	must(t, err)
+	script, err := os.ReadFile(path)
+	must(t, err)
+	// curl -fsSL .../install.sh | sh: the script reads from stdin.
+	testInstaller(t, []string{"-s"}, script...)
+	usage, err := os.ReadFile("../../references/usage.md")
+	must(t, err)
+	contains(t, string(usage), "curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.sh | sh")
+}
+func testInstaller(t *testing.T, shellArgs []string, stdin ...byte) {
 	payload := []byte("#!/bin/sh\nexit 0\n")
 	var archive bytes.Buffer
 	zipped := gzip.NewWriter(&archive)
 	writer := tar.NewWriter(zipped)
 	must(t, writer.WriteHeader(&tar.Header{Name: "jinn", Mode: 0755, Size: int64(len(payload))}))
-	_, err = writer.Write(payload)
+	_, err := writer.Write(payload)
 	must(t, err)
 	must(t, writer.Close())
 	must(t, zipped.Close())
@@ -72,7 +86,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) output=$2; shift 2 ;;
     --proto|--proto-redir) shift 2 ;;
-    --fail|--location) shift ;;
+    --fail|--location|--silent|--show-error) shift ;;
     https://github.com/jinnhaven/skills/releases/latest/download/*) asset=${1##*/}; shift ;;
     *) exit 1 ;;
   esac
@@ -93,7 +107,8 @@ cp "$JINN_TEST_RELEASE/$asset" "$output"
 				checksums = expected + expected
 			}
 			must(t, os.WriteFile(filepath.Join(release, "checksums.txt"), []byte(checksums), 0600))
-			child := exec.Command("/bin/sh", "-c", script)
+			child := exec.Command("/bin/sh", shellArgs...)
+			child.Stdin = bytes.NewReader(stdin)
 			child.Env = []string{"HOME=" + home, "PATH=" + bin, "JINN_TEST_RELEASE=" + release, "JINN_TEST_OS=" + tt.os, "JINN_TEST_ARCH=" + tt.arch}
 			output, err := child.CombinedOutput()
 			installed := filepath.Join(home, ".jinn", "bin", "jinn")

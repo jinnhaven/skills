@@ -13,7 +13,9 @@ if resources are missing.
    latest GitHub Release archive for the OS and architecture, verify its SHA-256
    against that release's `checksums.txt`, and install to `~/.jinn/bin`. Add that
    directory to `PATH`. Optionally verify provenance with `gh attestation verify`
-   when `gh` is available. Stop on verification failure.
+   when `gh` is available. Stop on verification failure. The release's
+   `install.sh` does exactly this:
+   `curl -fsSL https://github.com/jinnhaven/skills/releases/latest/download/install.sh | sh`.
 2. Pick the sign-in flow. If the human's browser runs on the same machine as
    `jinn`, run `jinn login`. If it does not (a cloud sandbox such as Claude Code
    on the web or Codex cloud, or an SSH session), run `jinn login --device`.
@@ -24,9 +26,12 @@ if resources are missing.
    Codex cloud, add them to the agent internet-access allowlist. If `jinn` prints
    `Can't reach <host>`, ask the user to allow that host.
 3. Browser login (`jinn login`) opens a browser and prints a fallback URL if no
-   launcher is available. Have the human open that URL, sign in to JINN if
-   needed, and approve the agent sign-in. Keep the helper running until the
-   callback arrives. The browser must reach the helper's loopback listener; for
+   launcher is available. Have the human open that URL and sign in to JINN if
+   needed. JINN then shows "A program on this computer wants to sign in to
+   JINN as you", even when the browser was already signed in; the human clicks
+   **Approve**. Keep the helper running until the callback arrives. The browser
+   then lands on a JINN "signed in" page (or an error page if the code exchange
+   failed, matching the helper's terminal output). The browser must reach the helper's loopback listener; for
    a remote agent, forward the displayed loopback port to the human's machine
    without changing the redirect URI, or use `--device` instead.
 

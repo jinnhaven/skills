@@ -92,7 +92,17 @@ func poll(client Client, name, key, id, wrapper string, allowed []string, option
 func WatchWrite(client Client, id string, options PollOptions) (PollOutcome, error) {
 	return poll(client, "configWrite", "id", id, "write", []string{"queued", "running", "success", "failed"}, options)
 }
+
+// WatchRunAttempts gives watch-run a 15-minute default budget (300 polls every
+// 3 seconds). A healthy deploy includes a fixed 300-second monitoring window
+// after routing is verified, so it often takes 5 to 10 minutes; config writes
+// keep the shorter 5-minute default.
+const WatchRunAttempts = 300
+
 func WatchRun(client Client, id string, options PollOptions) (PollOutcome, error) {
+	if options.Attempts == 0 {
+		options.Attempts = WatchRunAttempts
+	}
 	return poll(client, "jobRun", "runId", id, "run", []string{"queued", "dispatching", "dispatched", "running", "success", "failed", "canceled"}, options)
 }
 

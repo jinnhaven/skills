@@ -111,6 +111,31 @@ func TestWatchWriteFailureAndBudget(t *testing.T) {
 		})
 	}
 }
+
+// Defaults: watch-run outlasts a healthy deploy's monitoring window (at least
+// 15 minutes); watch-write keeps 5 minutes.
+func TestDefaultPollingBudgets(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		watch  func(Client, string, PollOptions) (PollOutcome, error)
+		budget time.Duration
+	}{
+		{"jobRun", WatchRun, 15 * time.Minute},
+		{"configWrite", WatchWrite, 5 * time.Minute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := fixtureAPI(t, map[string]fixtureHandler{tt.name: func(w http.ResponseWriter, r fixtureRequest) {
+				jsonResponse(w, map[string]any{"run": map[string]string{"status": "running"}, "write": map[string]string{"status": "running"}})
+			}}, true)
+			var waited time.Duration
+			outcome, err := tt.watch(f.client, "id", PollOptions{Sleep: func(delay time.Duration) { waited += delay }})
+			must(t, err)
+			equal(t, outcome.State, "pending")
+			// The last observation comes after the full budget has been waited.
+			equal(t, waited+3*time.Second, tt.budget)
+		})
+	}
+}
 func TestNormalShippingReadsExactReportRuns(t *testing.T) {
 	report := fixtureReport()
 	f := fixtureAPI(t, map[string]fixtureHandler{"repositories": fixtureValue(fixtureRepositories(&report)), "jobRun": successfulJob}, true)
