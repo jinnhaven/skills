@@ -8,7 +8,7 @@ uses `curl`, `tar`, and `sha256sum` (Linux) or `shasum` (macOS).
 | User request | Skill |
 | --- | --- |
 | “Sign me in to JINN” / “My JINN session expired” | [jinn-login](jinn-login/SKILL.md) |
-| “Get this app ready for JINN” / “Connect this repo and hostname” | [jinn-prepare-app](jinn-prepare-app/SKILL.md) |
+| “Get this app ready for JINN” / “Connect this repo and hostname” / “Give this app a database” | [jinn-prepare-app](jinn-prepare-app/SKILL.md) |
 | “Ship this branch” / “Deploy this built commit manually” | [jinn-ship](jinn-ship/SKILL.md) |
 | “The build failed” / “Why is my JINN app down?” | [jinn-diagnose](jinn-diagnose/SKILL.md), only for a reported problem |
 
@@ -99,11 +99,15 @@ in any signed-in browser instead. `jinn logout` revokes the session and deletes
 the credentials file.
 
 Preparation checks a root Dockerfile, `$PORT` (set by JINN) and `/health`,
-connects GitHub if it isn't already, and selects or creates a service and route. Normal shipping follows the pushed commit's
+connects GitHub if it isn't already, and selects or creates a service and route.
+It can also create a Postgres database on a database service the org already
+has, link it to the app, and create, rotate or revoke logins for tools outside
+JINN. Only the org's owners and admins can do that, and a login's password is
+shown once. Normal shipping follows the pushed commit's
 build/deploy reports; manual mode deploys only a successfully built commit.
 Custom domains require Cloudflare DNS and certificate setup in the dashboard;
-preview hostnames need neither. Database provisioning and runtime app logs are
-currently dashboard-only.
+preview hostnames need neither. Creating a database service itself takes a JINN
+operator, and runtime app logs are dashboard-only.
 
 ## Development and verification
 

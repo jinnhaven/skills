@@ -338,8 +338,106 @@ For a custom hostname, the human must configure Cloudflare DNS for the route and
 complete its certificate setup in the dashboard before HTTPS can succeed. Get
 the exact DNS target and certificate instructions from the dashboard; do not
 invent records or assume a wildcard certificate covers custom hostnames.
-Public database provisioning is unavailable; provision/configure databases in
-the dashboard and supply the app's required configuration there.
+
+## Databases and logins
+
+An app gets a Postgres database from a database service its org already has.
+You declare a database on that service, link the database to the app, and
+deploy the app. A **login** lets a person or tool outside JINN (a SQL client,
+CI, a BI tool) connect to the database. The app itself never needs a login.
+
+**Only owners and admins of the org may create databases, link them, or create,
+rotate or revoke logins.** Any member may list databases. Before any of these
+changes, read `me` and check the org's `orgs[].role`. If it is not `owner` or
+`admin`, or a call answers 403, stop and tell the human that an owner or admin
+of the org has to do it. Don't retry, and don't look for another way.
+
+Find the database service: `services` lists it with `kind: "database"`. If
+the org has none, a JINN operator has to create one: tell the human. There is
+no public endpoint for it, so don't call `createService` with a database kind or
+invent one. `databases` query: `orgId`, `serviceName`; response:
+
+```json
+{"databases": [{"name": "app", "dbName": "acme__app", "ownerRole": "acme__app",
+  "credentials": [{"name": "ci", "role": "acme__app__ci"}]}],
+ "publicAccess": {"allowedCidrs": []}, "hostname": null}
+```
+
+Passwords are never listed. A service that isn't Postgres lists no databases,
+and `createDatabase` on it answers 400.
+
+`createDatabase` body: `{orgId, serviceName, name}`; response:
+`202 {ok, database: {name, dbName, ownerRole}, write: {id, status}, run: {runId, status}}`.
+Follow both to the end with `jinn watch-write WRITE_ID` and
+`jinn watch-run RUN_ID`. The database exists only when both succeed. A 409
+means the name is already declared on this service (check `databases` and
+reuse it) or is already used elsewhere on JINN (choose another name).
+
+Link the database to the app with `updateService`, giving only `runtime.linkDatabase`.
+The app's other settings are kept. Then wait on the write:
+
+```sh
+printf '%s' '{"orgId":"ORG","name":"web","runtime":{"linkDatabase":{"service":"shared-db","database":"app"}}}' |
+  jinn request updateService '{}' -
+```
+
+The link takes effect at the app's **next deploy**. That deploy gives the app `DATABASE_URL`
+and the standard `PG*` variables, connecting as the database's owner role,
+whose password JINN never returns. So the app must read its connection from
+these variables. Don't create a login for the app, and don't copy a password
+into its configuration or secrets. The next push deploys an `auto` service. To
+apply a link without a new commit, `deploy` the commit that is already built
+(see the deployment section).
+`"linkDatabase": null` removes the link, also at the next deploy.
+
+Logins are created with `createDatabaseCredential`, body
+`{orgId, serviceName, database, name}`, where `database` is the database's
+`name` (such as `app`, not `dbName`). It creates the Postgres role
+`<dbName>__<name>` (for example `acme__app__ci`) with full read and write
+access to that database. Response:
+`202 {ok, credential: {name, username, database}, password, write: {id, status}, run: {runId, status}}`.
+Wait on the write and the run. The login works once the run succeeds.
+A 409 means a login with this name already exists. Rotate it only if the human
+asks for that. A 400 can mean the role name would exceed Postgres's
+63-character limit: choose a shorter name.
+
+Before creating a login, check where it will connect from. If `databases`
+shows `publicAccess.allowedCidrs` empty and `hostname` null, the database
+can't be reached from the internet. A login is then no use outside JINN's
+network until a JINN operator allows the client's addresses. Tell the human this
+first, and create the login only if they still want it.
+
+**The password appears once, in this response.** JINN never returns it again;
+the helper prints it on stdout like any other field. Give it to the human once,
+where they asked for it. Never write it to a file, a commit, a log, a task or
+issue, or the app's configuration, and don't repeat it later. If it is lost,
+the only remedy is rotating it.
+
+Rotating and revoking change a login that someone may be using, so do either
+only on the human's clear request for that login:
+
+- `rotateDatabaseCredential`, same body: a new password, in this response
+  only: `202 {ok, credential, password, run}`. Rotating writes no config,
+  so there is only the run to follow. The old password stops working when the
+  run succeeds. Hand over the new password as above.
+- `revokeDatabaseCredential`, same body: `202 {ok, credential, write, run}`.
+  Wait on both. The run ends the login's open sessions and drops the role.
+  Linked apps are not affected, because they connect as the owner role.
+
+These five operation names (`databases`, `createDatabase`,
+`createDatabaseCredential`, `rotateDatabaseCredential`,
+`revokeDatabaseCredential`) need a `jinn` release that includes them. An older
+helper answers `Unknown operation`. Then reinstall `jinn` (see the install
+section), or call the paths directly. `jinn api` works with any version:
+
+```sh
+jinn api GET '/api/deploy/v1/databases?orgId=ORG&serviceName=shared-db'
+printf '%s' '{"orgId":"ORG","serviceName":"shared-db","name":"app"}' |
+  jinn api POST /api/deploy/v1/databases -
+printf '%s' '{"orgId":"ORG","serviceName":"shared-db","database":"app","name":"ci"}' |
+  jinn api POST /api/deploy/v1/database-credentials -
+# rotate and revoke: POST /api/deploy/v1/database-credentials/rotate and .../revoke, same body
+```
 
 ## Deployment and diagnosis
 

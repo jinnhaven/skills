@@ -133,6 +133,33 @@ func TestCLIMutationStdinAndQueryEncoding(t *testing.T) {
 	equal(t, result.code, 0)
 	equal(t, <-requests, first)
 }
+// A database login's password is returned once, so the helper must print it
+// rather than redact it like a session token.
+func TestCLIDatabaseCredentialPrintsPasswordOnce(t *testing.T) {
+	const password = "fixture-db-password"
+	requests := make(chan map[string]any, 1)
+	env := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		equal(t, r.Method+" "+r.URL.Path, "POST "+Operations["createDatabaseCredential"].Path)
+		var body map[string]any
+		must(t, json.NewDecoder(r.Body).Decode(&body))
+		requests <- body
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(202)
+		jsonResponse(w, map[string]any{"ok": true,
+			"credential": map[string]any{"name": "ci", "username": "acme__app__ci", "database": "acme__app"},
+			"password":   password,
+			"write":      map[string]any{"id": "write-1", "status": "queued"},
+			"run":        map[string]any{"runId": "run-1", "status": "queued"}})
+	})
+	body := `{"orgId":"acme","serviceName":"shared-db","database":"app","name":"ci"}`
+	result := runCLI(t, env.home, env.customer, []string{"request", "createDatabaseCredential", "{}", "-"}, body, "")
+	equal(t, result.code, 0)
+	equal(t, <-requests, map[string]any{"orgId": "acme", "serviceName": "shared-db", "database": "app", "name": "ci"})
+	equal(t, strings.Count(result.stdout, password), 1)
+	if strings.Contains(result.stderr, password) {
+		t.Fatal("password on stderr")
+	}
+}
 func TestCLIPlaintextLogsAnd409(t *testing.T) {
 	var ready atomic.Bool
 	env := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
