@@ -1,6 +1,6 @@
 ---
 name: jinn-prepare-app
-description: Prepare a customer repository for JINN deployment by checking its container, connecting GitHub, and selecting a service and hostname.
+description: Prepare a customer repository for JINN deployment by checking its container, connecting GitHub, selecting a service and hostname, and setting up its Postgres database and logins.
 ---
 
 Read [helper usage](../references/usage.md) for operation names, browser links
@@ -22,9 +22,10 @@ contracts. Use the public `jinn` helper and browser for these operations.
    `GET /health` successfully. `EXPOSE` in the Dockerfile doesn't matter. Inspect code, build and run
    locally with a chosen `PORT` when practical, and make the app changes the user
    requested. Do not replace an existing build system unnecessarily. Report
-   checks you cannot run. For database-backed apps, explain that public database
-   provisioning is unavailable and direct the human to the JINN dashboard to
-   provision/configure it; do not invent a provisioning endpoint.
+   checks you cannot run. If the app needs a Postgres database, check that it
+   reads its connection from `DATABASE_URL` (or the standard `PG*` variables).
+   JINN sets these once a database is linked to the app (step 7). No password
+   may be baked into the image or the repository.
 3. Use `me` to check sign-in and select the intended org; use `jinn-login` if
    credentials are missing or cannot refresh. Establish the GitHub repository,
    deployment branch, service name, and hostname from the user's request or ask
@@ -59,7 +60,7 @@ contracts. Use the public `jinn` helper and browser for these operations.
    One exception: if the write failed with a `git apply … conflicts` error and
    the resource is not in `services` afterwards, repeat the create once (another
    config write collided with it); report a second failure. The same applies
-   to `createRoute` and `routes` in step 7.
+   to `createRoute` and `routes` in step 8.
 
    To fix a misconfigured service (wrong tier, branch, instance count or deploy
    mode), call `updateService` with `orgId`, `name` and only the fields to
@@ -67,14 +68,46 @@ contracts. Use the public `jinn` helper and browser for these operations.
    last resort and costs minutes of config writes per step: `deleteRoute` for
    each route to the service first, waiting on each write, then
    `deleteService`, waiting on its write, before creating again.
-7. List `routes`. Reuse a route only if its target matches the selected service;
+7. Set up a database only when the app needs one or the human asks for one
+   or for a login. Follow [Databases and logins](../references/usage.md#databases-and-logins).
+   **Only owners and admins of the org can do this.** Check the org's role in
+   `me` first. If the role is anything else, or a call answers 403, stop and tell
+   the human that an owner or admin of the org has to do it.
+   - Find the org's database service in `services` (`kind: "database"`) and its
+     existing databases with `databases`. If the org has no Postgres service,
+     tell the human that a JINN operator has to create one. There is no endpoint
+     for that, so don't invent one.
+   - Reuse a database already declared for this app. Otherwise call
+     `createDatabase` and follow both its write (`watch-write`) and its run
+     (`watch-run`) until they succeed.
+   - Link the database to the app with `updateService`, giving only
+     `runtime.linkDatabase` (`{service, database}`), and wait on the write. The
+     app receives `DATABASE_URL` and `PG*` at its next deploy. Don't create a
+     login for the app, and don't copy any password into its configuration or
+     secrets.
+   - Create a login (`createDatabaseCredential`) only for a person or tool
+     outside JINN that the human names. If `databases` shows an empty
+     `publicAccess.allowedCidrs` and a null `hostname`, first tell them that
+     the database can't be reached from the internet until a JINN operator
+     allows their addresses. The response holds the login's password. **This
+     is the only time it is shown.** Give it to the human once, where they asked,
+     and never write it to a file, a commit, a log, a task or app secrets. Wait
+     on the write and the run before saying that the login works.
+   - Rotate (`rotateDatabaseCredential`) or revoke
+     (`revokeDatabaseCredential`) a login only on the human's clear request.
+     Rotating replaces the password; hand over the new one the same way. Revoking
+     ends the login's open sessions. Follow each run (and revoke's write) to
+     the end.
+8. List `routes`. Reuse a route only if its target matches the selected service;
    otherwise resolve the conflicting choice with the human. Use `createRoute`
    for a new hostname and wait on its write in the same way. A 409 needs route
    inspection, not a blind retry. For a `*-preview.jinn.sh` hostname, no customer
    DNS or certificate work is needed. For a custom hostname, have the human
    complete the **Cloudflare DNS record** and **certificate issuance/validation**
    steps shown by the dashboard. Obtain the exact DNS target there.
-8. Report readiness: org, repo/branch, service, hostname, local checks, config
-   write outcomes, and any remaining database/DNS/certificate work. Hand off to
+9. Report readiness: org, repo/branch, service, hostname, database and link,
+   local checks, config write and run outcomes, and any remaining work: a
+   database link waiting for the next deploy, an operator step, DNS or
+   certificates. Don't repeat a login's password in the report. Hand off to
    `jinn-ship` only when the requested setup is ready; preparation is not proof
    that an app has deployed.
