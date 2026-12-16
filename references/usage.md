@@ -338,9 +338,9 @@ jinn request deleteService '{"orgId":"ORG","serviceName":"web","confirm":"CODE"}
 A wrong or expired code (it lasts `expiresInSeconds`) answers 409
 `confirmation_required` again with a new code and deletes nothing: show the new
 warning and ask again. A 409 **without** `confirm` is a refusal, not a step to
-confirm: a route still points at the service, or an app still links the service or
-one of its databases (the error names the apps). Fix that first,
-then start again from the first call.
+confirm: an app still links one of the service's databases (the error names the
+apps). A 400 means a route still points at the service (the error names it).
+Fix that first, then start again from the first call.
 
 A **database service** (`kind: "database"`) is a bigger step: deleting it
 removes **every database on it**, with their logins. Its 409 also lists

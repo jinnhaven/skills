@@ -75,8 +75,9 @@ contracts. Use the public `jinn` helper and browser for these operations.
    code (the helper exits 1; that is expected, read the body). **Show the
    warning to the human and wait for their yes. Never send the second call,
    with `confirm`, without it**, even when they asked for the deletion at
-   first. Then wait on its write. A 409 without `confirm` is a refusal (a
-   route or a linked app remains): fix that and start again. A database
+   first. Then wait on its write. A 400 (a route
+   remains) or a 409 without `confirm` (a linked app remains) is a refusal: fix
+   that and start again. A database
    service's deletion removes every database on it; tell the human its data is
    cleared after one day and only a JINN operator can bring it back before
    then. Never delete a database service to delete one database.
