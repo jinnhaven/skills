@@ -33,6 +33,7 @@ var Operations = map[string]Operation{
 	"deleteRoute":              {"DELETE", "/api/deploy/v1/route"},
 	"databases":                {"GET", "/api/deploy/v1/databases"},
 	"createDatabase":           {"POST", "/api/deploy/v1/databases"},
+	"deleteDatabase":           {"DELETE", "/api/deploy/v1/databases"},
 	"createDatabaseCredential": {"POST", "/api/deploy/v1/database-credentials"},
 	"rotateDatabaseCredential": {"POST", "/api/deploy/v1/database-credentials/rotate"},
 	"revokeDatabaseCredential": {"POST", "/api/deploy/v1/database-credentials/revoke"},

@@ -13,7 +13,7 @@ func TestOperationsMatchGeneratedContract(t *testing.T) {
 	}
 	// Operations the skills name must stay in the table, and so in the contract.
 	for _, name := range []string{"createService", "updateService", "deleteService", "createRoute", "deleteRoute", "configWrite", "deploy",
-		"databases", "createDatabase", "createDatabaseCredential", "rotateDatabaseCredential", "revokeDatabaseCredential"} {
+		"databases", "createDatabase", "deleteDatabase", "createDatabaseCredential", "rotateDatabaseCredential", "revokeDatabaseCredential"} {
 		if _, ok := Operations[name]; !ok {
 			t.Errorf("missing named operation %s", name)
 		}
@@ -36,13 +36,7 @@ func TestOperationsMatchGeneratedContract(t *testing.T) {
 // awaitingExport lists operations JINN has made public whose contracts the
 // hourly export has not yet written to references/api.md. They are checked like
 // the others once their headings appear; then remove them from this list.
-var awaitingExport = map[string]bool{
-	"databases":                true,
-	"createDatabase":           true,
-	"createDatabaseCredential": true,
-	"rotateDatabaseCredential": true,
-	"revokeDatabaseCredential": true,
-}
+var awaitingExport = map[string]bool{}
 
 func TestResolve(t *testing.T) {
 	tests := []struct {
@@ -61,6 +55,8 @@ func TestResolve(t *testing.T) {
 		{"deleteRoute", map[string]string{"orgId": "org", "hostname": "web-preview.jinn.sh"}, "DELETE", "/api/deploy/v1/route?hostname=web-preview.jinn.sh&orgId=org", ""},
 		{"databases", map[string]string{"orgId": "acme", "serviceName": "shared-db"}, "GET", "/api/deploy/v1/databases?orgId=acme&serviceName=shared-db", ""},
 		{"createDatabase", nil, "POST", "/api/deploy/v1/databases", ""},
+		{"deleteDatabase", map[string]string{"orgId": "acme", "serviceName": "shared-db", "name": "app"}, "DELETE", "/api/deploy/v1/databases?name=app&orgId=acme&serviceName=shared-db", ""},
+		{"deleteDatabase", map[string]string{"orgId": "acme", "serviceName": "shared-db", "name": "app", "confirm": "8ce614c3dd07"}, "DELETE", "/api/deploy/v1/databases?confirm=8ce614c3dd07&name=app&orgId=acme&serviceName=shared-db", ""},
 		{"createDatabaseCredential", nil, "POST", "/api/deploy/v1/database-credentials", ""},
 		{"rotateDatabaseCredential", nil, "POST", "/api/deploy/v1/database-credentials/rotate", ""},
 		{"revokeDatabaseCredential", nil, "POST", "/api/deploy/v1/database-credentials/revoke", ""},

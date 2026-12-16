@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,6 +160,48 @@ func TestCLIDatabaseCredentialPrintsPasswordOnce(t *testing.T) {
 	if strings.Contains(result.stderr, password) {
 		t.Fatal("password on stderr")
 	}
+}
+// Deleting a database takes two calls. The first answers 409 with a warning for
+// the human and a confirm code, so the helper must print that body even though
+// it exits 1; the second call sends the code back as a query parameter.
+func TestCLIDeleteDatabasePrintsConfirmation(t *testing.T) {
+	const warning = "This deletes database 'app' on shared-db and its logins. It can't be undone."
+	const code = "8ce614c3dd07"
+	queries := make(chan url.Values, 2)
+	env := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		equal(t, r.Method+" "+r.URL.Path, "DELETE "+Operations["deleteDatabase"].Path)
+		query := r.URL.Query()
+		queries <- query
+		w.Header().Set("Content-Type", "application/json")
+		if query.Get("confirm") != code {
+			w.WriteHeader(409)
+			jsonResponse(w, map[string]any{"error": "confirmation_required", "confirm": code, "expiresInSeconds": 600,
+				"warning": warning, "database": map[string]any{"name": "app", "dbName": "acme__app"},
+				"credentials": []any{}, "lastBackupAt": nil})
+			return
+		}
+		w.WriteHeader(202)
+		jsonResponse(w, map[string]any{"ok": true,
+			"database": map[string]any{"name": "app", "dbName": "acme__app", "ownerRole": "acme__app"},
+			"run":      map[string]any{"runId": "run-1", "status": "queued"},
+			"write":    map[string]any{"id": "write-1", "status": "queued"}})
+	})
+	first := runCLI(t, env.home, env.customer, []string{"request", "deleteDatabase",
+		`{"orgId":"acme","serviceName":"shared-db","name":"app"}`}, "", "")
+	equal(t, first.code, 1)
+	equal(t, first.stderr, "JINN request failed (HTTP 409).\n")
+	equal(t, (<-queries).Encode(), "name=app&orgId=acme&serviceName=shared-db")
+	var confirmation map[string]any
+	must(t, json.Unmarshal([]byte(first.stdout), &confirmation))
+	equal(t, confirmation["error"], "confirmation_required")
+	equal(t, confirmation["warning"], warning)
+	equal(t, confirmation["confirm"], code)
+	second := runCLI(t, env.home, env.customer, []string{"request", "deleteDatabase",
+		`{"orgId":"acme","serviceName":"shared-db","name":"app","confirm":"` + code + `"}`}, "", "")
+	equal(t, second.code, 0)
+	equal(t, second.stderr, "")
+	equal(t, (<-queries).Get("confirm"), code)
+	contains(t, second.stdout, `"runId":"run-1"`)
 }
 func TestCLIPlaintextLogsAnd409(t *testing.T) {
 	var ready atomic.Bool
