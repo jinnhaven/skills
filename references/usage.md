@@ -310,17 +310,49 @@ printf '%s' '{"orgId":"ORG","name":"web","tier":"small"}' | jinn request updateS
 ```
 
 Deleting and recreating is a last resort: each step is a config write that
-takes minutes. Delete the routes to the service first with `deleteRoute`
-(query `orgId`, `hostname`), waiting on each write, then `deleteService`
-(query `orgId`, `serviceName`) and wait on its write; a service with a route
-still pointing to it returns 400:
+takes minutes. Delete a service only on the human's clear request for that
+service, and only an owner or admin of the org can do it. Delete the routes to
+the service first with `deleteRoute` (query `orgId`, `hostname`), waiting on
+each write. Then `deleteService` (query `orgId`, `serviceName`) takes two
+calls, like [deleting a database](#deleting-a-database):
 
 ```sh
 jinn request deleteRoute '{"orgId":"ORG","hostname":"web-preview.jinn.sh"}'
 jinn request deleteService '{"orgId":"ORG","serviceName":"web"}'
+# 409 {"error":"confirmation_required","confirm":"CODE","expiresInSeconds":600,
+#      "warning":"...","service":{"serviceName":"web","kind":"app"}}
+# Show the warning to the human and wait for their yes. Only then:
+jinn request deleteService '{"orgId":"ORG","serviceName":"web","confirm":"CODE"}'
 ```
 
-Create, update and delete operations return `200 {ok: true, write: {id, status}}`.
+1. The first call deletes nothing. It answers 409 with `warning` and a
+   `confirm` code; the helper prints that body on stdout, prints
+   `JINN request failed (HTTP 409).` on stderr and exits 1. That is expected:
+   read the body.
+2. Show the `warning` to the human, word for word, and wait for a clear yes.
+   **Never send the second call without that yes**, even when the human asked
+   for the deletion in the first place.
+3. After the yes, repeat the same call with `confirm` set to the code. It
+   answers `200 {ok: true, write: {id, status}}`; wait on the write.
+
+A wrong or expired code (it lasts `expiresInSeconds`) answers 409
+`confirmation_required` again with a new code and deletes nothing: show the new
+warning and ask again. A 409 **without** `confirm` is a refusal, not a step to
+confirm: a route still points at the service, or an app still links the service or
+one of its databases (the error names the apps). Fix that first,
+then start again from the first call.
+
+A **database service** (`kind: "database"`) is a bigger step: deleting it
+removes **every database on it**, with their logins. Its 409 also lists
+`databases` (name, dbName, logins) and `lastBackupAt` (null when it has no
+backup). Tell the human that its data is cleared after one day and that only a
+JINN operator can bring it back before then. Never delete a database service to
+delete one database; use `deleteDatabase`. Apps that connect through their own
+saved `DATABASE_URL` rather than `runtime.linkDatabase` are not detected, so ask
+the human whether anything else uses its databases before you start.
+
+Create and update operations return `200 {ok: true, write: {id, status}}`, as
+does a confirmed `deleteService`.
 The helper accepts `id` as an alias for the generated contract's `writeId`
 parameter. Poll `configWrite` using either spelling: `{write: {id, status:
 queued|running|success|failed, errorMessage, ...}}`. Only the user who staged the
@@ -346,8 +378,8 @@ You declare a database on that service, link the database to the app, and
 deploy the app. A **login** lets a person or tool outside JINN (a SQL client,
 CI, a BI tool) connect to the database. The app itself never needs a login.
 
-**Only owners and admins of the org may create databases, link them, or create,
-rotate or revoke logins.** Any member may list databases. Before any of these
+**Only owners and admins of the org may create, link or delete databases, or
+create, rotate or revoke logins.** Any member may list databases. Before any of these
 changes, read `me` and check the org's `orgs[].role`. If it is not `owner` or
 `admin`, or a call answers 403, stop and tell the human that an owner or admin
 of the org has to do it. Don't retry, and don't look for another way.
@@ -424,7 +456,62 @@ only on the human's clear request for that login:
   Wait on both. The run ends the login's open sessions and drops the role.
   Linked apps are not affected, because they connect as the owner role.
 
-These five operation names (`databases`, `createDatabase`,
+### Deleting a database
+
+Delete a database only on the human's clear request for that database. It
+can't be undone through the API: the database, its owner role and its logins
+are dropped, and its name can never be used again on that service.
+
+First unlink every app that uses it: `updateService` with
+`"runtime":{"linkDatabase":null}`, wait on the write, and redeploy the app so
+the change takes effect. An app that connects through its own saved
+`DATABASE_URL`, not `runtime.linkDatabase`, is not detected: ask the human
+whether anything else uses the database before you start.
+
+`deleteDatabase` query: `orgId`, `serviceName`, `name` (the database's `name`,
+such as `app`, not `dbName`), and `confirm` only on the second call. It takes
+two calls:
+
+```sh
+jinn request deleteDatabase '{"orgId":"ORG","serviceName":"shared-db","name":"app"}'
+# exit code 1, stdout:
+# {"error":"confirmation_required","confirm":"8ce614c3dd07","expiresInSeconds":600,
+#  "warning":"This deletes database 'app' ...","database":{"name":"app","dbName":"acme__app"},
+#  "credentials":[],"lastBackupAt":"2026-12-16T05:21:45.913Z"}
+# Show the warning to the human and wait for their yes. Only then:
+jinn request deleteDatabase '{"orgId":"ORG","serviceName":"shared-db","name":"app","confirm":"8ce614c3dd07"}'
+# 202 {"ok":true,"database":{...},"run":{"runId":"...","status":"queued"},"write":{"id":"...","status":"queued"}}
+```
+
+1. The first call deletes nothing. It answers 409 with `warning`, a `confirm`
+   code, the `credentials` (logins) that stop working and `lastBackupAt` (null
+   when the service has no backup). The helper prints that body on stdout,
+   prints `JINN request failed (HTTP 409).` on stderr and exits 1. That is
+   expected: read the body.
+2. Show the `warning` to the human, word for word, and wait for a clear yes.
+   **Never send the second call without that yes**, even when the human asked
+   for the deletion in the first place.
+3. After the yes, repeat the same call with `confirm` set to the code. It
+   answers `202 {ok, database, write, run}`. Follow both with
+   `jinn watch-write WRITE_ID` and `jinn watch-run RUN_ID`. `write` is null
+   when a failed deletion is retried; then follow only the run.
+
+If the run failed, repeat both steps for the same name: the drop runs again,
+and the human confirms again.
+
+A wrong or expired code (it lasts `expiresInSeconds`) answers 409
+`confirmation_required` again with a new code and deletes nothing: show the new
+warning and ask again. A 409 **without** `confirm` is a refusal, not a step to
+confirm: an app still links the database (the error names the apps). Unlink and
+redeploy it, then start again from the first call. A 400 means the database is
+the service's own and can't be deleted.
+
+Never use `deleteService` on the database service to delete one database: it
+removes every database on that service.
+
+### Older helpers
+
+These six operation names (`databases`, `createDatabase`, `deleteDatabase`,
 `createDatabaseCredential`, `rotateDatabaseCredential`,
 `revokeDatabaseCredential`) need a `jinn` release that includes them. An older
 helper answers `Unknown operation`. Then reinstall `jinn` (see the install
@@ -437,6 +524,8 @@ printf '%s' '{"orgId":"ORG","serviceName":"shared-db","name":"app"}' |
 printf '%s' '{"orgId":"ORG","serviceName":"shared-db","database":"app","name":"ci"}' |
   jinn api POST /api/deploy/v1/database-credentials -
 # rotate and revoke: POST /api/deploy/v1/database-credentials/rotate and .../revoke, same body
+jinn api DELETE '/api/deploy/v1/databases?orgId=ORG&serviceName=shared-db&name=app'
+# then, after the human's yes: the same path with &confirm=CODE
 ```
 
 ## Deployment and diagnosis

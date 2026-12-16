@@ -1,6 +1,6 @@
 ---
 name: jinn-prepare-app
-description: Prepare a customer repository for JINN deployment by checking its container, connecting GitHub, selecting a service and hostname, and setting up its Postgres database and logins.
+description: Prepare a customer repository for JINN deployment by checking its container, connecting GitHub, selecting a service and hostname, and setting up its Postgres database and logins, or deleting a database or service after the human confirms.
 ---
 
 Read [helper usage](../references/usage.md) for operation names, browser links
@@ -67,9 +67,21 @@ contracts. Use the public `jinn` helper and browser for these operations.
    change, then wait on its write the same way. Deleting and recreating is a
    last resort and costs minutes of config writes per step: `deleteRoute` for
    each route to the service first, waiting on each write, then
-   `deleteService`, waiting on its write, before creating again.
+   `deleteService`, before creating again. Delete a service only on the
+   human's clear request; only owners and admins of the org can. `deleteService`
+   takes two calls (see
+   [helper usage](../references/usage.md#services-routes-and-config-writes)):
+   the first deletes nothing and answers 409 with a `warning` and a `confirm`
+   code (the helper exits 1; that is expected, read the body). **Show the
+   warning to the human and wait for their yes. Never send the second call,
+   with `confirm`, without it**, even when they asked for the deletion at
+   first. Then wait on its write. A 409 without `confirm` is a refusal (a
+   route or a linked app remains): fix that and start again. A database
+   service's deletion removes every database on it; tell the human its data is
+   cleared after one day and only a JINN operator can bring it back before
+   then. Never delete a database service to delete one database.
 7. Set up a database only when the app needs one or the human asks for one
-   or for a login. Follow [Databases and logins](../references/usage.md#databases-and-logins).
+   or for a login; delete one only when the human asks. Follow [Databases and logins](../references/usage.md#databases-and-logins).
    **Only owners and admins of the org can do this.** Check the org's role in
    `me` first. If the role is anything else, or a call answers 403, stop and tell
    the human that an owner or admin of the org has to do it.
@@ -98,6 +110,21 @@ contracts. Use the public `jinn` helper and browser for these operations.
      Rotating replaces the password; hand over the new one the same way. Revoking
      ends the login's open sessions. Follow each run (and revoke's write) to
      the end.
+   - Delete a database (`deleteDatabase`, query `orgId`, `serviceName`, `name`)
+     only on the human's clear request for that database; follow
+     [Deleting a database](../references/usage.md#deleting-a-database). It
+     can't be undone, and the name can't be used again on that service. First
+     unlink every app from it (`runtime.linkDatabase: null`), wait on the write
+     and redeploy the app, and ask the human whether anything else uses the
+     database: an app with its own saved `DATABASE_URL` is not detected. The
+     first call deletes nothing: it answers 409 with a `warning` and a
+     `confirm` code, and the helper exits 1, which is expected. **Show the
+     warning to the human and wait for their yes. Never send the second call,
+     with `confirm`, without it**, even when they asked for the deletion at
+     first. Then follow its write (null on a retry) and its run; if the run
+     failed, repeat both steps. A 409 without `confirm` is a refusal (an app
+     still links it): unlink, redeploy and start again. Never use
+     `deleteService` for this: it removes every database on the service.
 8. List `routes`. Reuse a route only if its target matches the selected service;
    otherwise resolve the conflicting choice with the human. Use `createRoute`
    for a new hostname and wait on its write in the same way. A 409 needs route
